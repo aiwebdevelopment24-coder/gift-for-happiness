@@ -1,0 +1,6 @@
+{
+  "name": "Karigor Resell Hub - Miniature Bookshelves & Custom Gifts",
+  "description": "Modern reselling web app for miniature bookshelves and custom gift items in Bangladesh with profit calculator, marketing tools, order workflow, production queue, and reseller wallet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

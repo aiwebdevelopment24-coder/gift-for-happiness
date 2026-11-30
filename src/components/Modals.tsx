@@ -952,7 +952,9 @@ export function EditProfileModal({
   const [shopName, setShopName] = useState(profile.shop_name);
   const [phone, setPhone] = useState(profile.phone);
   const [address, setAddress] = useState(profile.address);
-  const [payoutMethod, setPayoutMethod] = useState<'Bkash' | 'Nagad'>(profile.payout_method);
+  const [payoutMethod, setPayoutMethod] = useState<'bKash' | 'Bkash' | 'Nagad'>(
+    profile.payout_method === 'Nagad' ? 'Nagad' : 'bKash'
+  );
   const [payoutNumber, setPayoutNumber] = useState(profile.payout_number);
   const [status, setStatus] = useState(profile.status);
 
@@ -1034,10 +1036,10 @@ export function EditProfileModal({
               <label className="block text-xs font-semibold text-stone-700 mb-1">Payout Method</label>
               <select
                 value={payoutMethod}
-                onChange={(e) => setPayoutMethod(e.target.value as 'Bkash' | 'Nagad')}
+                onChange={(e) => setPayoutMethod(e.target.value as 'bKash' | 'Bkash' | 'Nagad')}
                 className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
               >
-                <option value="Bkash">Bkash</option>
+                <option value="bKash">bKash</option>
                 <option value="Nagad">Nagad</option>
               </select>
             </div>
@@ -1163,7 +1165,9 @@ export function EditWithdrawalModal({
   onClose: () => void;
   onSave: (updated: WithdrawalRequest) => Promise<void>;
 }) {
-  const [method, setMethod] = useState<'Bkash' | 'Nagad'>(withdrawal.method);
+  const [method, setMethod] = useState<'bKash' | 'Bkash' | 'Nagad'>(
+    withdrawal.method === 'Nagad' ? 'Nagad' : 'bKash'
+  );
   const [number, setNumber] = useState(withdrawal.number);
   const [amount, setAmount] = useState(String(withdrawal.amount));
   const [status, setStatus] = useState<WithdrawalRequest['status']>(withdrawal.status);
@@ -1198,10 +1202,10 @@ export function EditWithdrawalModal({
               <label className="block text-xs font-semibold text-stone-700 mb-1">Method</label>
               <select
                 value={method}
-                onChange={(e) => setMethod(e.target.value as 'Bkash' | 'Nagad')}
+                onChange={(e) => setMethod(e.target.value as 'bKash' | 'Bkash' | 'Nagad')}
                 className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
               >
-                <option value="Bkash">Bkash</option>
+                <option value="bKash">bKash</option>
                 <option value="Nagad">Nagad</option>
               </select>
             </div>

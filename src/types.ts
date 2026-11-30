@@ -30,7 +30,7 @@ export interface Profile {
   phone: string;
   shop_name: string;
   address: string;
-  payout_method: 'Bkash' | 'Nagad';
+  payout_method: 'bKash' | 'Bkash' | 'Nagad';
   payout_number: string;
   status: ApprovalStatus;
   created_at: string;
@@ -90,7 +90,7 @@ export interface Order {
 export interface WithdrawalRequest {
   id: string;
   user_id: string | null;
-  method: 'Bkash' | 'Nagad';
+  method: 'bKash' | 'Bkash' | 'Nagad';
   number: string;
   amount: number;
   status: 'Pending' | 'Approved' | 'Rejected';
@@ -112,6 +112,7 @@ export interface CourierOption {
   name: string;
   prefix: string;
   apiKey: string;
+  secretKey?: string;
 }
 
 export interface SiteSettings {
@@ -137,10 +138,10 @@ export interface SiteContent {
 export const ADMIN_EMAIL = 'forpractice49@gmail.com';
 
 export const DEFAULT_COURIERS: CourierOption[] = [
-  { id: 'courier-steadfast', name: 'Steadfast', prefix: 'SF-', apiKey: '' },
-  { id: 'courier-pathao', name: 'Pathao', prefix: 'PA-', apiKey: '' },
-  { id: 'courier-redx', name: 'RedX', prefix: 'RE-', apiKey: '' },
-  { id: 'courier-sundarban', name: 'Sundarban', prefix: 'SB-', apiKey: '' }
+  { id: 'courier-steadfast', name: 'Steadfast', prefix: 'SF-', apiKey: '', secretKey: '' },
+  { id: 'courier-pathao', name: 'Pathao', prefix: 'PA-', apiKey: '', secretKey: '' },
+  { id: 'courier-redx', name: 'RedX', prefix: 'RE-', apiKey: '', secretKey: '' },
+  { id: 'courier-sundarban', name: 'Sundarban', prefix: 'SB-', apiKey: '', secretKey: '' }
 ];
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {

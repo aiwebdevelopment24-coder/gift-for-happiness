@@ -475,12 +475,19 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
     try {
       const parsed = JSON.parse(rawCouriers);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        couriers = parsed.map((c: any) => ({
-          id: String(c.id || generateUuid()),
-          name: String(c.name || 'Courier'),
-          prefix: String(c.prefix || 'TRK-'),
-          apiKey: String(c.apiKey || '')
-        }));
+        couriers = parsed.map((c: any) => {
+          const name = String(c.name || 'Courier');
+          const lower = name.toLowerCase();
+          const isSundarban = lower.includes('sundarban');
+          const isRedx = lower.includes('redx');
+          return {
+            id: String(c.id || generateUuid()),
+            name,
+            prefix: String(c.prefix || 'TRK-'),
+            apiKey: isSundarban ? '' : String(c.apiKey ?? c.clientId ?? c.accessToken ?? ''),
+            secretKey: isSundarban || isRedx ? '' : String(c.secretKey ?? c.clientSecret ?? '')
+          };
+        });
       }
     } catch {
       // Keep default couriers
@@ -811,7 +818,7 @@ export async function createWithdrawalInDb(
   client: SupabaseClient,
   input: {
     user_id: string;
-    method: 'Bkash' | 'Nagad';
+    method: 'bKash' | 'Bkash' | 'Nagad';
     number: string;
     amount: number;
   }

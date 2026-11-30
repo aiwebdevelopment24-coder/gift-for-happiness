@@ -105,6 +105,61 @@ type AdminTab =
   | 'content'
   | 'settings';
 
+type CourierFieldSpec =
+  | { mode: 'manual'; note: string }
+  | { mode: 'single'; primaryLabel: string; primaryPlaceholder: string }
+  | {
+      mode: 'dual';
+      primaryLabel: string;
+      primaryPlaceholder: string;
+      secondaryLabel: string;
+      secondaryPlaceholder: string;
+    };
+
+const SAVED_KEY_MASK = '••••••••••••';
+
+function getCourierCredentialSpec(courierName: string): CourierFieldSpec {
+  const lower = (courierName || '').toLowerCase();
+  if (lower.includes('sundarban')) {
+    return {
+      mode: 'manual',
+      note: 'Manual only — no API available for Sundarban. Update order status manually.'
+    };
+  }
+  if (lower.includes('redx')) {
+    return {
+      mode: 'single',
+      primaryLabel: 'Access Token',
+      primaryPlaceholder: 'Enter RedX Access Token'
+    };
+  }
+  if (lower.includes('pathao')) {
+    return {
+      mode: 'dual',
+      primaryLabel: 'Client ID',
+      primaryPlaceholder: 'Enter Pathao Client ID',
+      secondaryLabel: 'Client Secret',
+      secondaryPlaceholder: 'Enter Pathao Client Secret'
+    };
+  }
+  if (lower.includes('steadfast')) {
+    return {
+      mode: 'dual',
+      primaryLabel: 'API Key',
+      primaryPlaceholder: 'Enter Steadfast API Key',
+      secondaryLabel: 'Secret Key',
+      secondaryPlaceholder: 'Enter Steadfast Secret Key'
+    };
+  }
+  return {
+    mode: 'dual',
+    primaryLabel: 'API Key',
+    primaryPlaceholder: `Enter ${courierName} API Key`,
+    secondaryLabel: 'Secret Key (Optional)',
+    secondaryPlaceholder: `Enter ${courierName} Secret Key`
+  };
+}
+
 export default function App() {
   const [booting, setBooting] = useState(true);
   const [supabaseReady, setSupabaseReady] = useState(false);
@@ -182,6 +237,9 @@ export default function App() {
   const [newCourierName, setNewCourierName] = useState('');
   const [newCourierPrefix, setNewCourierPrefix] = useState('');
   const [showApiKeys, setShowApiKeys] = useState<Record<string, boolean>>({});
+  const [courierCredDrafts, setCourierCredDrafts] = useState<
+    Record<string, { apiKey?: string; secretKey?: string }>
+  >({});
 
   // Modals
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -739,8 +797,23 @@ export default function App() {
   // Sync Courier Tracking
   const handleSyncOrderTracking = async (order: Order) => {
     const courierObj = couriers.find((c) => c.name === order.courier);
-    if (!courierObj || !courierObj.apiKey.trim()) {
-      showToast(`No API key set for ${order.courier} — update status manually.`);
+    const spec = getCourierCredentialSpec(order.courier);
+    if (spec.mode === 'manual') {
+      showToast(`${order.courier} is manual only (no API) — update status manually.`);
+      return;
+    }
+    const primaryVal = (courierObj?.apiKey || '').trim();
+    const secondaryVal = (courierObj?.secretKey || '').trim();
+    if (!courierObj || !primaryVal) {
+      showToast(`No ${spec.primaryLabel} set for ${order.courier} — update status manually.`);
+      return;
+    }
+    if (
+      spec.mode === 'dual' &&
+      (order.courier.toLowerCase().includes('steadfast') || order.courier.toLowerCase().includes('pathao')) &&
+      !secondaryVal
+    ) {
+      showToast(`Set both ${spec.primaryLabel} and ${spec.secondaryLabel} for ${order.courier} — update status manually.`);
       return;
     }
     try {
@@ -749,12 +822,18 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           courierName: order.courier,
-          apiKey: courierObj.apiKey,
+          apiKey: primaryVal,
+          secretKey: spec.mode === 'dual' ? secondaryVal : '',
           trackingId: order.tracking_id
         })
       });
       const data = await res.json();
-      showToast(data?.message || `No live courier update for ${order.courier}.`);
+      if (data?.success && data?.status && ORDER_STATUSES.includes(data.status)) {
+        await handleQuickOrderStatusChange(order, data.status as OrderStatus);
+        showToast(data?.statusNote || `Synced ${order.courier} status: ${data.status}`);
+      } else {
+        showToast(data?.message || `No live courier update for ${order.courier}.`);
+      }
     } catch {
       showToast('Courier API unavailable — update status manually.');
     }
@@ -2117,63 +2196,193 @@ export default function App() {
             {adminTab === 'couriers' && (
               <div className="bg-white rounded-3xl border border-stone-200 p-6 sm:p-8 shadow-sm space-y-6 max-w-3xl">
                 <div>
-                  <h2 className="text-xl font-bold text-[#022448]">Courier Settings</h2>
+                  <h2 className="text-xl font-bold text-[#022448]">Courier API Settings</h2>
                   <p className="text-xs text-stone-500 mt-1">
-                    Only Admin manages couriers. Sellers pick from this list. Enter each courier&apos;s API key when ready (leave empty to update order status manually).
+                    Only Admin manages couriers. Sellers pick from this list. Saved keys stay masked at all times — replace or clear them below and click Save.
                   </p>
                 </div>
 
                 <div className="space-y-3">
-                  {couriers.map((c) => (
-                    <div key={c.id} className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span className="font-bold text-stone-900 text-sm">{c.name}</span>
-                          <span className="ml-2 text-xs font-mono text-stone-500">Prefix: {c.prefix}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const next = couriers.filter((item) => item.id !== c.id);
-                            saveCouriersToDb(next, `Removed courier ${c.name}.`);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold"
-                        >
-                          Remove
-                        </button>
-                      </div>
+                  {couriers.map((c) => {
+                    const spec = getCourierCredentialSpec(c.name);
+                    const draft = courierCredDrafts[c.id] || {};
 
-                      <div className="flex items-center gap-2">
-                        <input
-                          type={showApiKeys[c.id] ? 'text' : 'password'}
-                          value={c.apiKey}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setCouriers((prev) =>
-                              prev.map((item) => (item.id === c.id ? { ...item, apiKey: val } : item))
-                            );
-                          }}
-                          placeholder={`Optional ${c.name} API key (leave blank for manual status)`}
-                          className="flex-1 px-3 py-2 bg-white border border-stone-200 rounded-xl text-xs font-mono"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowApiKeys((prev) => ({ ...prev, [c.id]: !prev[c.id] }))}
-                          className="p-2 rounded-xl bg-white border border-stone-200 text-stone-600"
-                        >
-                          {showApiKeys[c.id] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => saveCouriersToDb(couriers, `Saved ${c.name} settings to Supabase.`)}
-                          className="px-3.5 py-2 rounded-xl bg-[#022448] text-white text-xs font-semibold"
-                        >
-                          Save
-                        </button>
+                    const renderCredentialField = (
+                      field: 'apiKey' | 'secretKey',
+                      label: string,
+                      placeholder: string
+                    ) => {
+                      const savedVal = (field === 'apiKey' ? c.apiKey : c.secretKey || '').trim();
+                      const hasSaved = Boolean(savedVal);
+                      const isEditingDraft = draft[field] !== undefined;
+                      const fieldToggleKey = `${c.id}:${field}`;
+                      const isRevealed = Boolean(showApiKeys[fieldToggleKey]);
+                      const displayValue = isEditingDraft
+                        ? draft[field] || ''
+                        : hasSaved
+                        ? SAVED_KEY_MASK
+                        : '';
+
+                      return (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-xs font-semibold text-stone-700">{label}</label>
+                            <div className="flex items-center gap-2">
+                              {hasSaved && !isEditingDraft && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  Saved (masked)
+                                </span>
+                              )}
+                              {isEditingDraft && (draft[field] || '') === '' && hasSaved && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                                  Will clear on Save
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type={isRevealed && isEditingDraft ? 'text' : 'password'}
+                              autoComplete="new-password"
+                              value={displayValue}
+                              onChange={(e) => {
+                                const rawVal = e.target.value;
+                                const nextVal =
+                                  !isEditingDraft && hasSaved
+                                    ? rawVal.replace(/•/g, '')
+                                    : rawVal;
+                                setCourierCredDrafts((prev) => ({
+                                  ...prev,
+                                  [c.id]: {
+                                    ...prev[c.id],
+                                    [field]: nextVal
+                                  }
+                                }));
+                              }}
+                              placeholder={hasSaved && !isEditingDraft ? SAVED_KEY_MASK : placeholder}
+                              className="flex-1 px-3 py-2 bg-white border border-stone-200 rounded-xl text-xs font-mono"
+                            />
+                            <button
+                              type="button"
+                              title={
+                                isEditingDraft
+                                  ? isRevealed
+                                    ? `Hide ${label}`
+                                    : `Show ${label}`
+                                  : `Saved ${label} stays masked — type a new value to replace`
+                              }
+                              onClick={() => {
+                                if (!isEditingDraft && hasSaved) {
+                                  showToast(`Saved ${label} stays masked for security. Type a new key or click Clear to replace it.`);
+                                  return;
+                                }
+                                setShowApiKeys((prev) => ({
+                                  ...prev,
+                                  [fieldToggleKey]: !prev[fieldToggleKey]
+                                }));
+                              }}
+                              className="p-2 rounded-xl bg-white border border-stone-200 text-stone-600 hover:bg-stone-100"
+                            >
+                              {isRevealed && isEditingDraft ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
+                            {(hasSaved || isEditingDraft) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCourierCredDrafts((prev) => ({
+                                    ...prev,
+                                    [c.id]: {
+                                      ...prev[c.id],
+                                      [field]: ''
+                                    }
+                                  }));
+                                  setShowApiKeys((prev) => ({
+                                    ...prev,
+                                    [fieldToggleKey]: false
+                                  }));
+                                }}
+                                className="px-2.5 py-2 rounded-xl bg-white border border-stone-200 hover:bg-stone-100 text-stone-600 text-xs font-semibold"
+                              >
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    };
+
+                    return (
+                      <div key={c.id} className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="font-bold text-stone-900 text-sm">{c.name}</span>
+                            <span className="ml-2 text-xs font-mono text-stone-500">Prefix: {c.prefix}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = couriers.filter((item) => item.id !== c.id);
+                              saveCouriersToDb(next, `Removed courier ${c.name}.`);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold"
+                          >
+                            Remove
+                          </button>
+                        </div>
+
+                        {spec.mode === 'manual' ? (
+                          <div className="p-3 rounded-xl bg-white border border-stone-200 text-xs text-stone-600">
+                            {spec.note}
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            {renderCredentialField('apiKey', spec.primaryLabel, spec.primaryPlaceholder)}
+                            {spec.mode === 'dual' &&
+                              renderCredentialField('secretKey', spec.secondaryLabel, spec.secondaryPlaceholder)}
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={async () => {
+                                  const nextApiKey =
+                                    draft.apiKey !== undefined ? draft.apiKey.trim() : (c.apiKey || '').trim();
+                                  const nextSecretKey =
+                                    spec.mode === 'dual'
+                                      ? draft.secretKey !== undefined
+                                        ? draft.secretKey.trim()
+                                        : (c.secretKey || '').trim()
+                                      : '';
+                                  const nextCouriers = couriers.map((item) =>
+                                    item.id === c.id
+                                      ? { ...item, apiKey: nextApiKey, secretKey: nextSecretKey }
+                                      : item
+                                  );
+                                  await saveCouriersToDb(nextCouriers, `Saved ${c.name} API settings to Supabase.`);
+                                  setCourierCredDrafts((prev) => {
+                                    const copy = { ...prev };
+                                    delete copy[c.id];
+                                    return copy;
+                                  });
+                                  setShowApiKeys((prev) => ({
+                                    ...prev,
+                                    [`${c.id}:apiKey`]: false,
+                                    [`${c.id}:secretKey`]: false
+                                  }));
+                                }}
+                                className="px-4 py-2 rounded-xl bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white text-xs font-semibold"
+                              >
+                                Save {c.name} Settings
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 <form
@@ -2186,7 +2395,8 @@ export default function App() {
                         id: generateUuid(),
                         name: newCourierName.trim(),
                         prefix: newCourierPrefix.trim() || 'TRK-',
-                        apiKey: ''
+                        apiKey: '',
+                        secretKey: ''
                       }
                     ];
                     setNewCourierName('');

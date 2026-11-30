@@ -1,0 +1,932 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  ADMIN_EMAIL,
+  DEFAULT_COURIERS,
+  DEFAULT_SITE_CONTENT,
+  DEFAULT_SITE_SETTINGS,
+  type ApprovalStatus,
+  type CourierOption,
+  type MessageRow,
+  type Order,
+  type OrderItem,
+  type OrderStatus,
+  type Product,
+  type Profile,
+  type SiteContent,
+  type SiteSettings,
+  type UserRole,
+  type WalletRow,
+  type WithdrawalRequest
+} from '../types';
+
+export function generateUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+export function isSafeUrl(url: string): boolean {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('data:image/')) return true;
+  if (trimmed.startsWith('/')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function formatOrderAddress(
+  customerName: string,
+  customerPhone: string,
+  customerAddress: string,
+  giftNote?: string
+): string {
+  const parts = [
+    (customerName || 'Customer').trim(),
+    (customerPhone || '').trim(),
+    (customerAddress || '').trim()
+  ];
+  const note = (giftNote || '').trim();
+  if (note) {
+    parts.push(`Note: ${note}`);
+  }
+  return parts.join(' | ');
+}
+
+export function parseOrderAddress(raw: string | null | undefined): {
+  customerName: string;
+  customerPhone: string;
+  customerAddress: string;
+  giftNote: string;
+} {
+  const str = (raw || '').trim();
+  if (!str) {
+    return { customerName: 'Customer', customerPhone: '', customerAddress: '', giftNote: '' };
+  }
+  const parts = str.split(' | ').map((s) => s.trim());
+  if (parts.length >= 3) {
+    const notePart = parts.slice(3).find((p) => p.toLowerCase().startsWith('note:'));
+    return {
+      customerName: parts[0] || 'Customer',
+      customerPhone: parts[1] || '',
+      customerAddress: parts[2] || '',
+      giftNote: notePart ? notePart.replace(/^note:\s*/i, '').trim() : ''
+    };
+  }
+  return {
+    customerName: 'Customer',
+    customerPhone: '',
+    customerAddress: str,
+    giftNote: ''
+  };
+}
+
+export function formatPaymentMethod(advancePaid: number): string {
+  const adv = Math.max(0, Number(advancePaid) || 0);
+  return adv > 0 ? `COD (Advance: ${adv})` : 'COD';
+}
+
+export function parseAdvancePaid(paymentMethod: string | null | undefined): number {
+  const str = (paymentMethod || '').trim();
+  const match = str.match(/Advance:\s*(\d+(?:\.\d+)?)/i);
+  return match ? Math.max(0, Number(match[1]) || 0) : 0;
+}
+
+export function computeOrderTotal(order: Pick<Order, 'subtotal' | 'delivery_charge' | 'advancePaid'>): number {
+  const sub = Number(order.subtotal) || 0;
+  const del = Number(order.delivery_charge) || 0;
+  const adv = Number(order.advancePaid) || 0;
+  return Math.max(0, sub + del - adv);
+}
+
+export function computeOrderProfit(order: Order, products: Product[]): number {
+  if (!order.items || order.items.length === 0) return 0;
+  return order.items.reduce((sum, item) => {
+    const product = products.find((p) => p.id === item.product_id);
+    if (!product) return sum;
+    const sellingPrice = Number(item.price) || Number(product.mrp) || 0;
+    const resellerPrice = Number(product.price) || 0;
+    const qty = Math.max(1, Number(item.qty) || 1);
+    return sum + Math.max(0, (sellingPrice - resellerPrice) * qty);
+  }, 0);
+}
+
+export function getOrderAssignedSellerIds(order: Order, products: Product[]): string[] {
+  const ids = new Set<string>();
+  for (const item of order.items || []) {
+    const product = products.find((p) => p.id === item.product_id);
+    if (product?.seller_id) {
+      ids.add(product.seller_id);
+    }
+  }
+  if (order.buyer_id) {
+    ids.add(order.buyer_id);
+  }
+  return Array.from(ids);
+}
+
+export function isOrderAssignedToSeller(order: Order, sellerId: string, products: Product[]): boolean {
+  if (!sellerId) return false;
+  if (order.buyer_id === sellerId) return true;
+  return (order.items || []).some((item) => {
+    const product = products.find((p) => p.id === item.product_id);
+    return product?.seller_id === sellerId;
+  });
+}
+
+export function getOrderProfitOwnerId(order: Order, products: Product[], profiles: Profile[]): string | null {
+  if (order.buyer_id) {
+    const buyerProfile = profiles.find((p) => p.id === order.buyer_id);
+    if (!buyerProfile || buyerProfile.role === 'seller') {
+      return order.buyer_id;
+    }
+  }
+  for (const item of order.items || []) {
+    const product = products.find((p) => p.id === item.product_id);
+    if (product?.seller_id) {
+      const sellerProfile = profiles.find((p) => p.id === product.seller_id);
+      if (!sellerProfile || sellerProfile.role === 'seller') {
+        return product.seller_id;
+      }
+    }
+  }
+  return order.buyer_id || null;
+}
+
+export function computeSellerTotalWithdrawn(userId: string, withdrawals: WithdrawalRequest[]): number {
+  return withdrawals
+    .filter((w) => w.user_id === userId && w.status === 'Approved')
+    .reduce((sum, w) => sum + (Number(w.amount) || 0), 0);
+}
+
+export function computeSellerPendingHold(userId: string, withdrawals: WithdrawalRequest[]): number {
+  return withdrawals
+    .filter((w) => w.user_id === userId && w.status === 'Pending')
+    .reduce((sum, w) => sum + (Number(w.amount) || 0), 0);
+}
+
+export function getOrderStatusBadgeClass(status: string): string {
+  switch (status) {
+    case 'Delivered':
+      return 'bg-emerald-100 text-emerald-800';
+    case 'Cancelled':
+    case 'Returned':
+      return 'bg-rose-100 text-rose-800';
+    case 'In Transit':
+    case 'Handed Over to Courier':
+      return 'bg-sky-100 text-sky-800';
+    default:
+      return 'bg-amber-100 text-amber-900';
+  }
+}
+
+export function shortOrderCode(id: string): string {
+  return `ORD-${id.replace(/-/g, '').slice(0, 6).toUpperCase()}`;
+}
+
+export function shortWithdrawalCode(id: string): string {
+  return `WDR-${id.replace(/-/g, '').slice(0, 6).toUpperCase()}`;
+}
+
+function normalizeProfile(row: any): Profile {
+  const email = String(row.email || '').trim();
+  const isAdmin = email.toLowerCase() === ADMIN_EMAIL.toLowerCase() || row.role === 'admin';
+  const role: UserRole = isAdmin ? 'admin' : 'seller';
+  const rawStatus = String(row.status || (isAdmin ? 'approved' : 'pending')).toLowerCase();
+  const status: ApprovalStatus =
+    rawStatus === 'approved' || rawStatus === 'rejected' || rawStatus === 'pending'
+      ? (rawStatus as ApprovalStatus)
+      : isAdmin
+      ? 'approved'
+      : 'pending';
+  return {
+    id: String(row.id),
+    email,
+    role,
+    name: String(row.name || email.split('@')[0] || 'Seller'),
+    phone: String(row.phone || ''),
+    shop_name: String(row.shop_name || ''),
+    address: String(row.address || ''),
+    payout_method: row.payout_method === 'Nagad' ? 'Nagad' : 'Bkash',
+    payout_number: String(row.payout_number || ''),
+    status,
+    created_at: String(row.created_at || new Date().toISOString())
+  };
+}
+
+function normalizeProduct(row: any): Product {
+  const price = Number(row.price) || 0;
+  const mrp = Number(row.mrp) || 0;
+  const profit = row.profit !== null && row.profit !== undefined ? Number(row.profit) : Math.max(0, mrp - price);
+  return {
+    id: String(row.id),
+    seller_id: row.seller_id ? String(row.seller_id) : null,
+    title: String(row.title || 'Untitled Product'),
+    category: String(row.category || 'Miniature Bookshelves'),
+    condition: String(row.condition || 'Handmade'),
+    price,
+    mrp,
+    profit: Math.max(0, profit),
+    description: String(row.description || ''),
+    caption: String(row.caption || ''),
+    image_url: isSafeUrl(row.image_url) ? String(row.image_url || '') : '',
+    status: String(row.status || 'In Stock'),
+    created_at: String(row.created_at || new Date().toISOString())
+  };
+}
+
+function normalizeOrder(row: any, allItems: OrderItem[]): Order {
+  const items = allItems.filter((item) => item.order_id === String(row.id));
+  const parsedAddr = parseOrderAddress(row.address);
+  const advancePaid = parseAdvancePaid(row.payment_method);
+  const subtotal = Number(row.subtotal) || items.reduce((s, i) => s + Number(i.price || 0) * Math.max(1, Number(i.qty || 1)), 0);
+  const delivery_charge = Number(row.delivery_charge) || 0;
+  const total = Math.max(0, subtotal + delivery_charge - advancePaid);
+
+  return {
+    id: String(row.id),
+    buyer_id: row.buyer_id ? String(row.buyer_id) : null,
+    total,
+    subtotal,
+    delivery_charge,
+    courier: String(row.courier || 'Steadfast'),
+    tracking_id: String(row.tracking_id || ''),
+    status: (row.status || 'Order Received') as OrderStatus,
+    payment_method: String(row.payment_method || 'COD'),
+    address: String(row.address || ''),
+    created_at: String(row.created_at || new Date().toISOString()),
+    items,
+    customerName: parsedAddr.customerName,
+    customerPhone: parsedAddr.customerPhone,
+    customerAddress: parsedAddr.customerAddress,
+    giftNote: parsedAddr.giftNote,
+    advancePaid
+  };
+}
+
+function normalizeWallet(row: any): WalletRow {
+  return {
+    user_id: String(row.user_id),
+    available_balance: Number(row.available_balance) || 0,
+    pending_profit: Number(row.pending_profit) || 0
+  };
+}
+
+function normalizeWithdrawal(row: any): WithdrawalRequest {
+  const rawStatus = String(row.status || 'Pending');
+  const status = rawStatus === 'Approved' || rawStatus === 'Rejected' ? rawStatus : 'Pending';
+  return {
+    id: String(row.id),
+    user_id: row.user_id ? String(row.user_id) : null,
+    method: row.method === 'Nagad' ? 'Nagad' : 'Bkash',
+    number: String(row.number || ''),
+    amount: Number(row.amount) || 0,
+    status,
+    created_at: String(row.created_at || new Date().toISOString())
+  };
+}
+
+function normalizeMessage(row: any): MessageRow {
+  return {
+    id: String(row.id),
+    sender_id: row.sender_id ? String(row.sender_id) : null,
+    receiver_id: row.receiver_id ? String(row.receiver_id) : null,
+    product_id: row.product_id ? String(row.product_id) : null,
+    order_id: row.order_id ? String(row.order_id) : null,
+    text: String(row.text || ''),
+    created_at: String(row.created_at || new Date().toISOString())
+  };
+}
+
+export async function upsertSiteSetting(client: SupabaseClient, key: string, value: string): Promise<void> {
+  const { data: existing, error: selectErr } = await client
+    .from('site_settings')
+    .select('key')
+    .eq('key', key);
+
+  if (selectErr) throw selectErr;
+
+  if (existing && existing.length > 0) {
+    const { error } = await client.from('site_settings').update({ value }).eq('key', key);
+    if (error) throw error;
+  } else {
+    const { error } = await client.from('site_settings').insert({ key, value });
+    if (error) throw error;
+  }
+}
+
+export async function ensureWalletRow(client: SupabaseClient, userId: string): Promise<WalletRow> {
+  const { data: existing, error: selErr } = await client
+    .from('wallet')
+    .select('user_id, available_balance, pending_profit')
+    .eq('user_id', userId);
+
+  if (selErr) throw selErr;
+  if (existing && existing.length > 0) {
+    return normalizeWallet(existing[0]);
+  }
+
+  const newRow: WalletRow = {
+    user_id: userId,
+    available_balance: 0,
+    pending_profit: 0
+  };
+  const { error: insErr } = await client.from('wallet').insert(newRow);
+  if (insErr) throw insErr;
+  return newRow;
+}
+
+export async function setWalletRow(
+  client: SupabaseClient,
+  userId: string,
+  available_balance: number,
+  pending_profit: number
+): Promise<WalletRow> {
+  const safeAvail = Math.max(0, Number(available_balance) || 0);
+  const safePending = Math.max(0, Number(pending_profit) || 0);
+  const { data: existing, error: selErr } = await client
+    .from('wallet')
+    .select('user_id')
+    .eq('user_id', userId);
+
+  if (selErr) throw selErr;
+
+  if (existing && existing.length > 0) {
+    const { error } = await client
+      .from('wallet')
+      .update({ available_balance: safeAvail, pending_profit: safePending })
+      .eq('user_id', userId);
+    if (error) throw error;
+  } else {
+    const { error } = await client
+      .from('wallet')
+      .insert({ user_id: userId, available_balance: safeAvail, pending_profit: safePending });
+    if (error) throw error;
+  }
+  return { user_id: userId, available_balance: safeAvail, pending_profit: safePending };
+}
+
+export async function ensureProfileAndWallet(
+  client: SupabaseClient,
+  authUser: { id: string; email?: string | null; user_metadata?: Record<string, any> },
+  extra?: Partial<Profile>
+): Promise<Profile> {
+  const email = String(authUser.email || extra?.email || '').trim().toLowerCase();
+  const isAdmin = email === ADMIN_EMAIL.toLowerCase();
+
+  const { data: existingRows, error: selErr } = await client
+    .from('profiles')
+    .select('*')
+    .eq('id', authUser.id);
+
+  if (selErr) throw selErr;
+
+  if (existingRows && existingRows.length > 0) {
+    const existing = normalizeProfile(existingRows[0]);
+    if (isAdmin && (existing.role !== 'admin' || existing.status !== 'approved')) {
+      const { error: updErr } = await client
+        .from('profiles')
+        .update({ role: 'admin', status: 'approved' })
+        .eq('id', authUser.id);
+      if (updErr) throw updErr;
+      existing.role = 'admin';
+      existing.status = 'approved';
+    }
+    await ensureWalletRow(client, authUser.id);
+    return existing;
+  }
+
+  const meta = authUser.user_metadata || {};
+  const newProfile = {
+    id: authUser.id,
+    email,
+    role: isAdmin ? 'admin' : 'seller',
+    name: extra?.name || meta.name || (isAdmin ? 'Gift For Happiness Admin' : email.split('@')[0] || 'Seller'),
+    phone: extra?.phone || meta.phone || '',
+    shop_name: extra?.shop_name || meta.shop_name || '',
+    address: extra?.address || meta.address || '',
+    payout_method: extra?.payout_method || 'Bkash',
+    payout_number: extra?.payout_number || extra?.phone || meta.phone || '',
+    status: isAdmin ? 'approved' : 'pending',
+    created_at: new Date().toISOString()
+  };
+
+  const { error: insErr } = await client.from('profiles').insert(newProfile);
+  if (insErr) throw insErr;
+
+  await ensureWalletRow(client, authUser.id);
+  return normalizeProfile(newProfile);
+}
+
+export interface FullAppData {
+  profiles: Profile[];
+  wallets: WalletRow[];
+  products: Product[];
+  orders: Order[];
+  withdrawals: WithdrawalRequest[];
+  messages: MessageRow[];
+  siteSettings: SiteSettings;
+  siteContent: SiteContent;
+  couriers: CourierOption[];
+}
+
+export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
+  siteSettings: SiteSettings;
+  siteContent: SiteContent;
+  couriers: CourierOption[];
+}> {
+  const { data, error } = await client.from('site_settings').select('key, value');
+  if (error) throw error;
+
+  const map = new Map<string, string>();
+  for (const row of data || []) {
+    if (row?.key) map.set(String(row.key), String(row.value ?? ''));
+  }
+
+  let siteContent = { ...DEFAULT_SITE_CONTENT };
+  const rawContent = map.get('site_content');
+  if (rawContent) {
+    try {
+      const parsed = JSON.parse(rawContent);
+      siteContent = {
+        ...DEFAULT_SITE_CONTENT,
+        ...parsed,
+        categories: Array.isArray(parsed.categories) && parsed.categories.length > 0 ? parsed.categories : DEFAULT_SITE_CONTENT.categories,
+        occasions: Array.isArray(parsed.occasions) && parsed.occasions.length > 0 ? parsed.occasions : DEFAULT_SITE_CONTENT.occasions,
+        insideDhakaCost: Number(parsed.insideDhakaCost) || DEFAULT_SITE_CONTENT.insideDhakaCost,
+        outsideDhakaCost: Number(parsed.outsideDhakaCost) || DEFAULT_SITE_CONTENT.outsideDhakaCost
+      };
+    } catch {
+      // Keep default siteContent
+    }
+  }
+
+  let couriers = [...DEFAULT_COURIERS];
+  const rawCouriers = map.get('couriers');
+  if (rawCouriers) {
+    try {
+      const parsed = JSON.parse(rawCouriers);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        couriers = parsed.map((c: any) => ({
+          id: String(c.id || generateUuid()),
+          name: String(c.name || 'Courier'),
+          prefix: String(c.prefix || 'TRK-'),
+          apiKey: String(c.apiKey || '')
+        }));
+      }
+    } catch {
+      // Keep default couriers
+    }
+  }
+
+  const rawLogo = map.get('logo') ?? '';
+  const siteSettings: SiteSettings = {
+    siteName: map.get('site_name') || DEFAULT_SITE_SETTINGS.siteName,
+    tagline: map.get('tagline') || DEFAULT_SITE_SETTINGS.tagline,
+    logoUrl: isSafeUrl(rawLogo) ? rawLogo : '',
+    supportPhone: map.get('support_phone') || siteContent.supportPhone || ''
+  };
+
+  return { siteSettings, siteContent, couriers };
+}
+
+export async function fetchAllAppData(client: SupabaseClient): Promise<FullAppData> {
+  const [
+    publicConfig,
+    profilesRes,
+    walletsRes,
+    productsRes,
+    ordersRes,
+    orderItemsRes,
+    withdrawalsRes,
+    messagesRes
+  ] = await Promise.all([
+    fetchSitePublicConfig(client),
+    client.from('profiles').select('*').order('created_at', { ascending: false }),
+    client.from('wallet').select('*'),
+    client.from('products').select('*').order('created_at', { ascending: false }),
+    client.from('orders').select('*').order('created_at', { ascending: false }),
+    client.from('order_items').select('*'),
+    client.from('withdrawals').select('*').order('created_at', { ascending: false }),
+    client.from('messages').select('*').order('created_at', { ascending: true })
+  ]);
+
+  if (profilesRes.error) throw profilesRes.error;
+  if (walletsRes.error) throw walletsRes.error;
+  if (productsRes.error) throw productsRes.error;
+  if (ordersRes.error) throw ordersRes.error;
+  if (orderItemsRes.error) throw orderItemsRes.error;
+  if (withdrawalsRes.error) throw withdrawalsRes.error;
+  if (messagesRes.error) throw messagesRes.error;
+
+  const profiles = (profilesRes.data || [])
+    .filter((r: any) => r && String(r.role || '').toLowerCase() !== 'buyer')
+    .map(normalizeProfile);
+
+  const wallets = (walletsRes.data || []).map(normalizeWallet);
+  const products = (productsRes.data || []).map(normalizeProduct);
+
+  const orderItems: OrderItem[] = (orderItemsRes.data || []).map((row: any) => ({
+    id: String(row.id),
+    order_id: String(row.order_id),
+    product_id: row.product_id ? String(row.product_id) : null,
+    qty: Math.max(1, Number(row.qty) || 1),
+    price: Number(row.price) || 0
+  }));
+
+  const orders = (ordersRes.data || []).map((row: any) => normalizeOrder(row, orderItems));
+  const withdrawals = (withdrawalsRes.data || []).map(normalizeWithdrawal);
+  const messages = (messagesRes.data || []).map(normalizeMessage);
+
+  return {
+    profiles,
+    wallets,
+    products,
+    orders,
+    withdrawals,
+    messages,
+    siteSettings: publicConfig.siteSettings,
+    siteContent: publicConfig.siteContent,
+    couriers: publicConfig.couriers
+  };
+}
+
+export async function createProductInDb(
+  client: SupabaseClient,
+  input: {
+    seller_id: string | null;
+    title: string;
+    category: string;
+    condition: string;
+    price: number;
+    mrp: number;
+    description: string;
+    caption: string;
+    image_url: string;
+    status: string;
+  }
+): Promise<Product> {
+  const price = Math.max(0, Number(input.price) || 0);
+  const mrp = Math.max(0, Number(input.mrp) || 0);
+  const profit = Math.max(0, mrp - price);
+  const row = {
+    id: generateUuid(),
+    seller_id: input.seller_id || null,
+    title: input.title.trim(),
+    category: input.category || 'Miniature Bookshelves',
+    condition: input.condition || 'Handmade',
+    price,
+    mrp,
+    profit,
+    description: input.description || '',
+    caption: input.caption || '',
+    image_url: isSafeUrl(input.image_url) ? input.image_url.trim() : '',
+    status: input.status || 'In Stock',
+    created_at: new Date().toISOString()
+  };
+
+  const { error } = await client.from('products').insert(row);
+  if (error) throw error;
+  return normalizeProduct(row);
+}
+
+export async function updateProductInDb(client: SupabaseClient, product: Product): Promise<void> {
+  const price = Math.max(0, Number(product.price) || 0);
+  const mrp = Math.max(0, Number(product.mrp) || 0);
+  const profit = Math.max(0, mrp - price);
+  const { error } = await client
+    .from('products')
+    .update({
+      seller_id: product.seller_id || null,
+      title: product.title.trim(),
+      category: product.category,
+      condition: product.condition,
+      price,
+      mrp,
+      profit,
+      description: product.description,
+      caption: product.caption,
+      image_url: isSafeUrl(product.image_url) ? product.image_url.trim() : '',
+      status: product.status
+    })
+    .eq('id', product.id);
+  if (error) throw error;
+}
+
+export async function deleteProductInDb(client: SupabaseClient, productId: string): Promise<void> {
+  const { error } = await client.from('products').delete().eq('id', productId);
+  if (error) throw error;
+}
+
+export async function createOrderWithItemInDb(
+  client: SupabaseClient,
+  input: {
+    buyer_id: string | null;
+    product: Product;
+    qty: number;
+    sellingPrice: number;
+    deliveryCharge: number;
+    advancePaid: number;
+    courier: string;
+    trackingId: string;
+    customerName: string;
+    customerPhone: string;
+    customerAddress: string;
+    giftNote?: string;
+    status?: OrderStatus;
+    profitOwnerId?: string | null;
+  }
+): Promise<Order> {
+  const qty = Math.max(1, Number(input.qty) || 1);
+  const sellingPrice = Math.max(0, Number(input.sellingPrice) || Number(input.product.mrp) || 0);
+  const subtotal = sellingPrice * qty;
+  const delivery_charge = Math.max(0, Number(input.deliveryCharge) || 0);
+  const advancePaid = Math.max(0, Number(input.advancePaid) || 0);
+  const total = Math.max(0, subtotal + delivery_charge - advancePaid);
+  const status: OrderStatus = input.status || 'Order Received';
+  const orderId = generateUuid();
+  const createdAt = new Date().toISOString();
+  const formattedAddress = formatOrderAddress(
+    input.customerName,
+    input.customerPhone,
+    input.customerAddress,
+    input.giftNote
+  );
+  const paymentMethod = formatPaymentMethod(advancePaid);
+
+  const orderRow = {
+    id: orderId,
+    buyer_id: input.buyer_id || null,
+    total,
+    subtotal,
+    delivery_charge,
+    courier: input.courier,
+    tracking_id: input.trackingId.trim(),
+    status,
+    payment_method: paymentMethod,
+    address: formattedAddress,
+    created_at: createdAt
+  };
+
+  const { error: orderErr } = await client.from('orders').insert(orderRow);
+  if (orderErr) throw orderErr;
+
+  const itemRow: OrderItem = {
+    id: generateUuid(),
+    order_id: orderId,
+    product_id: input.product.id,
+    qty,
+    price: sellingPrice
+  };
+
+  const { error: itemErr } = await client.from('order_items').insert(itemRow);
+  if (itemErr) {
+    // Clean up orphaned order header if item insert failed
+    await client.from('orders').delete().eq('id', orderId);
+    throw itemErr;
+  }
+
+  // Update seller wallet pending_profit (or available_balance if created directly as Delivered)
+  const orderProfit = Math.max(0, (sellingPrice - Number(input.product.price || 0)) * qty);
+  const ownerId = input.profitOwnerId || input.buyer_id || input.product.seller_id;
+  if (ownerId && orderProfit > 0 && status !== 'Cancelled' && status !== 'Returned') {
+    const currentWallet = await ensureWalletRow(client, ownerId);
+    if (status === 'Delivered') {
+      await setWalletRow(client, ownerId, currentWallet.available_balance + orderProfit, currentWallet.pending_profit);
+    } else {
+      await setWalletRow(client, ownerId, currentWallet.available_balance, currentWallet.pending_profit + orderProfit);
+    }
+  }
+
+  return normalizeOrder(orderRow, [itemRow]);
+}
+
+function walletBucketForStatus(status: OrderStatus): 'available' | 'pending' | 'none' {
+  if (status === 'Delivered') return 'available';
+  if (status === 'Cancelled' || status === 'Returned') return 'none';
+  return 'pending';
+}
+
+export async function updateOrderWithWalletSync(
+  client: SupabaseClient,
+  previousOrder: Order,
+  updatedOrder: Order,
+  products: Product[],
+  profiles: Profile[]
+): Promise<void> {
+  const subtotal = Math.max(0, Number(updatedOrder.subtotal) || 0);
+  const delivery_charge = Math.max(0, Number(updatedOrder.delivery_charge) || 0);
+  const advancePaid = Math.max(0, Number(updatedOrder.advancePaid) || 0);
+  const total = Math.max(0, subtotal + delivery_charge - advancePaid);
+  const formattedAddress = formatOrderAddress(
+    updatedOrder.customerName,
+    updatedOrder.customerPhone,
+    updatedOrder.customerAddress,
+    updatedOrder.giftNote
+  );
+  const payment_method = formatPaymentMethod(advancePaid);
+
+  const { error: ordErr } = await client
+    .from('orders')
+    .update({
+      subtotal,
+      delivery_charge,
+      total,
+      courier: updatedOrder.courier,
+      tracking_id: updatedOrder.tracking_id.trim(),
+      status: updatedOrder.status,
+      payment_method,
+      address: formattedAddress
+    })
+    .eq('id', updatedOrder.id);
+
+  if (ordErr) throw ordErr;
+
+  // Keep single-item price in sync if subtotal was edited
+  if (updatedOrder.items.length === 1 && subtotal !== previousOrder.subtotal) {
+    const singleItem = updatedOrder.items[0];
+    const newUnitPrice = Math.round(subtotal / Math.max(1, singleItem.qty));
+    await client.from('order_items').update({ price: newUnitPrice }).eq('id', singleItem.id);
+    updatedOrder = {
+      ...updatedOrder,
+      items: [{ ...singleItem, price: newUnitPrice }]
+    };
+  }
+
+  // Reconcile seller wallet if status or profit changed
+  const ownerId = getOrderProfitOwnerId(previousOrder, products, profiles);
+  if (ownerId) {
+    const prevProfit = computeOrderProfit(previousOrder, products);
+    const nextProfit = computeOrderProfit(updatedOrder, products);
+    const prevBucket = walletBucketForStatus(previousOrder.status);
+    const nextBucket = walletBucketForStatus(updatedOrder.status);
+
+    if (prevBucket !== nextBucket || prevProfit !== nextProfit) {
+      const currentWallet = await ensureWalletRow(client, ownerId);
+      let avail = currentWallet.available_balance;
+      let pend = currentWallet.pending_profit;
+
+      if (prevBucket === 'available') avail = Math.max(0, avail - prevProfit);
+      if (prevBucket === 'pending') pend = Math.max(0, pend - prevProfit);
+
+      if (nextBucket === 'available') avail += nextProfit;
+      if (nextBucket === 'pending') pend += nextProfit;
+
+      await setWalletRow(client, ownerId, avail, pend);
+    }
+  }
+}
+
+export async function deleteOrderInDb(
+  client: SupabaseClient,
+  order: Order,
+  products: Product[],
+  profiles: Profile[]
+): Promise<void> {
+  const ownerId = getOrderProfitOwnerId(order, products, profiles);
+  const profit = computeOrderProfit(order, products);
+  const bucket = walletBucketForStatus(order.status);
+
+  await client.from('order_items').delete().eq('order_id', order.id);
+  const { error } = await client.from('orders').delete().eq('id', order.id);
+  if (error) throw error;
+
+  if (ownerId && profit > 0 && bucket !== 'none') {
+    const currentWallet = await ensureWalletRow(client, ownerId);
+    const nextAvail = bucket === 'available' ? Math.max(0, currentWallet.available_balance - profit) : currentWallet.available_balance;
+    const nextPend = bucket === 'pending' ? Math.max(0, currentWallet.pending_profit - profit) : currentWallet.pending_profit;
+    await setWalletRow(client, ownerId, nextAvail, nextPend);
+  }
+}
+
+export async function createWithdrawalInDb(
+  client: SupabaseClient,
+  input: {
+    user_id: string;
+    method: 'Bkash' | 'Nagad';
+    number: string;
+    amount: number;
+  }
+): Promise<WithdrawalRequest> {
+  const row = {
+    id: generateUuid(),
+    user_id: input.user_id,
+    method: input.method,
+    number: input.number.trim(),
+    amount: Math.max(0, Number(input.amount) || 0),
+    status: 'Pending',
+    created_at: new Date().toISOString()
+  };
+
+  const { error } = await client.from('withdrawals').insert(row);
+  if (error) throw error;
+  return normalizeWithdrawal(row);
+}
+
+export async function approveWithdrawalAtomic(
+  client: SupabaseClient,
+  wdr: WithdrawalRequest
+): Promise<boolean> {
+  const { data: updatedRows, error } = await client
+    .from('withdrawals')
+    .update({ status: 'Approved' })
+    .eq('id', wdr.id)
+    .eq('status', 'Pending')
+    .select('id');
+
+  if (error) throw error;
+  if (!updatedRows || updatedRows.length === 0) {
+    return false; // Already processed — never double-deduct
+  }
+
+  if (wdr.user_id) {
+    const currentWallet = await ensureWalletRow(client, wdr.user_id);
+    const nextAvail = Math.max(0, currentWallet.available_balance - (Number(wdr.amount) || 0));
+    await setWalletRow(client, wdr.user_id, nextAvail, currentWallet.pending_profit);
+  }
+  return true;
+}
+
+export async function rejectWithdrawalInDb(client: SupabaseClient, wdrId: string): Promise<void> {
+  const { error } = await client
+    .from('withdrawals')
+    .update({ status: 'Rejected' })
+    .eq('id', wdrId)
+    .eq('status', 'Pending');
+  if (error) throw error;
+}
+
+export async function updateWithdrawalInDb(
+  client: SupabaseClient,
+  prevWdr: WithdrawalRequest,
+  nextWdr: WithdrawalRequest
+): Promise<void> {
+  const { error } = await client
+    .from('withdrawals')
+    .update({
+      method: nextWdr.method,
+      number: nextWdr.number.trim(),
+      amount: Math.max(0, Number(nextWdr.amount) || 0),
+      status: nextWdr.status
+    })
+    .eq('id', nextWdr.id);
+  if (error) throw error;
+
+  // Reconcile wallet if approval state or approved amount changed
+  if (prevWdr.user_id) {
+    const prevDeducted = prevWdr.status === 'Approved' ? Number(prevWdr.amount) || 0 : 0;
+    const nextDeducted = nextWdr.status === 'Approved' ? Number(nextWdr.amount) || 0 : 0;
+    const diff = nextDeducted - prevDeducted;
+    if (diff !== 0) {
+      const currentWallet = await ensureWalletRow(client, prevWdr.user_id);
+      await setWalletRow(
+        client,
+        prevWdr.user_id,
+        Math.max(0, currentWallet.available_balance - diff),
+        currentWallet.pending_profit
+      );
+    }
+  }
+}
+
+export async function updateProfileInDb(
+  client: SupabaseClient,
+  profileId: string,
+  updates: Partial<Pick<Profile, 'name' | 'phone' | 'shop_name' | 'address' | 'payout_method' | 'payout_number' | 'status' | 'role'>>
+): Promise<void> {
+  const { error } = await client.from('profiles').update(updates).eq('id', profileId);
+  if (error) throw error;
+}
+
+export async function sendMessageInDb(
+  client: SupabaseClient,
+  input: {
+    sender_id: string;
+    receiver_id: string | null;
+    product_id?: string | null;
+    order_id?: string | null;
+    text: string;
+  }
+): Promise<MessageRow> {
+  const row = {
+    id: generateUuid(),
+    sender_id: input.sender_id,
+    receiver_id: input.receiver_id || null,
+    product_id: input.product_id || null,
+    order_id: input.order_id || null,
+    text: input.text.trim(),
+    created_at: new Date().toISOString()
+  };
+
+  const { error } = await client.from('messages').insert(row);
+  if (error) throw error;
+  return normalizeMessage(row);
+}

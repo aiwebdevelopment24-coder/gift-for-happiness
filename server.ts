@@ -10,6 +10,15 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function buildFallbackBengaliCaptions(title: string): string[] {
+  const safeTitle = (title || 'আইটেমটি').trim();
+  return [
+    `এই ${safeTitle} কাঠের তৈরি আর ভেতরে ছোট ছোট বই সাজানো আছে। পড়ার টেবিলে রাখলে দেখতে ভালো লাগে।`,
+    `ছোট বই আর হালকা আলো মিলিয়ে এই ${safeTitle} ঘরের কোণায় সাজিয়ে রাখার জন্য বেশ সুন্দর।`,
+    `হাতে তৈরি এই ${safeTitle} বই ভালোবাসেন এমন যে কারো টেবিলে দারুণ মানিয়ে যায়।`
+  ];
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json());
@@ -21,23 +30,35 @@ async function startServer() {
     res.status(204).end();
   });
 
-  // AI Caption Generation Endpoint returning 3 options
-  app.post('/api/generate-caption', async (req, res) => {
-    try {
-      const { title, details } = req.body;
-      const apiKey = process.env.GEMINI_API_KEY;
+  // Expose ONLY public Supabase config at runtime (never SUPABASE_SERVICE_ROLE_KEY)
+  app.get('/api/config', (_req, res) => {
+    res.json({
+      supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL || '',
+      supabaseAnonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
+    });
+  });
 
-      if (!apiKey) {
-        return res.json({
-          captions: [
-            `এই ${title || 'আইটেমটি'} খুব সুন্দর কাঠের তৈরি। পড়ার টেবিলে রাখলে বেশ ভালো লাগে।`,
-            `ছোট ছোট বই আর সুন্দর ফিনিশিংয়ের এই ${title} ঘরে সাজিয়ে রাখার জন্য দারুন।`,
-            `হ্যান্ডমেড এই ${title} বইপ্রেমীদের জন্য দারুণ একটা জিনিস। টেবিলে রাখলে চমৎকার দেখায়।`
-          ]
-        });
+  // AI Caption Generation Endpoint returning 3 natural Bengali options (never mentions price, never fails)
+  app.post('/api/generate-caption', async (req, res) => {
+    const title = typeof req.body?.title === 'string' ? req.body.title.slice(0, 200) : '';
+    const details = typeof req.body?.details === 'string' ? req.body.details.slice(0, 1000) : '';
+    const fallbackCaptions = buildFallbackBengaliCaptions(title);
+
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey || !apiKey.trim()) {
+        return res.json({ captions: fallbackCaptions, source: 'fallback' });
       }
 
-      const ai = new GoogleGenAI({ apiKey });
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build'
+          }
+        }
+      });
+
       const prompt = `Write 3 different selling captions in Bengali for a handmade product in Bangladesh based on the user's input.
 Product Title: ${title}
 Details: ${details}
@@ -49,81 +70,84 @@ CRITICAL RULES FOR EACH CAPTION:
 - Conversational tone.
 - ABSOLUTELY NO EMOJIS.
 - ABSOLUTELY NO templated hype words like "একদম", "নিখুঁত", "ভীষণ সুন্দর", "অসাধারণ", "সেরা", "পারফেক্ট".
-- ABSOLUTELY NO gift slogans ("প্রিয়জনকে উপহার দিন", "উপহার দেওয়ার সেরা চয়েস").
+- ABSOLUTELY NO gift slogans ("প্রিয়জনকে উপহার দিন", "উপহার দেওয়ার সেরা চয়েস").
 - ABSOLUTELY NO mention of price, MRP, discount, Taka, ৳, or any money amounts.
-- Separate the 3 caption options clearly (e.g. using line breaks or numbering).`;
+- Output exactly 3 options numbered 1., 2., 3. on separate lines.`;
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: prompt,
+        model: 'gemini-4-hydrogen',
+        contents: prompt
       });
 
       const rawText = response.text?.trim() || '';
-      let captions = rawText.split(/\n\d+[\.\)]\s*/).filter(Boolean);
+      let captions = rawText
+        .split(/\n\s*\d+[\.\)]\s*/)
+        .map((c) => c.replace(/^\d+[\.\)]\s*/, '').trim())
+        .filter(Boolean);
+
       if (captions.length < 3) {
-        captions = rawText.split('\n').filter(Boolean).slice(0, 3);
-      }
-      if (captions.length < 3) {
-        captions = [
-          `এই ${title} এর ভেতরে ছোট ছোট বই আর আলো আছে। পড়ার টেবিলে রাখলে দেখতে ভালো লাগে।`,
-          `কাঠের তৈরি এই ${title} ঘরের কোণায় সাজিয়ে রাখা যায়।`,
-          `হ্যান্ডমেড এই ${title} টেবিলে রাখলে খুব কিউট লাগে।`
-        ];
+        captions = rawText
+          .split('\n')
+          .map((c) => c.replace(/^\d+[\.\)]\s*/, '').trim())
+          .filter(Boolean)
+          .slice(0, 3);
       }
 
-      captions = captions.map(c => c.replace(/[\৳\d]+\s*(টাকা|tk|bdt)/gi, '').trim());
+      if (captions.length < 3) {
+        captions = fallbackCaptions;
+      }
 
-      res.json({ captions: captions.slice(0, 3) });
-    } catch (error: any) {
-      console.error('Gemini caption generation error:', error);
-      res.status(500).json({ error: error.message || 'Failed to generate captions' });
+      // Strip any accidental currency/price references
+      captions = captions.map((c) =>
+        c
+          .replace(/[৳\d,০-৯]+\s*(টাকা|tk|bdt|taka)/gi, '')
+          .replace(/৳\s*[\d,০-৯]+/g, '')
+          .replace(/\s{2,}/g, ' ')
+          .trim()
+      );
+
+      return res.json({ captions: captions.slice(0, 3), source: 'gemini' });
+    } catch (error) {
+      console.error('Gemini caption generation error, falling back:', error);
+      return res.json({ captions: fallbackCaptions, source: 'fallback' });
     }
   });
 
-  // Courier Tracking API proxy endpoint
+  // Courier Tracking status endpoint (uses manual status unless courier API key is configured by admin)
   app.post('/api/track-courier', async (req, res) => {
     try {
-      const { courierName, apiKey, trackingId } = req.body;
-      if (!apiKey || !apiKey.trim()) {
-        return res.json({ success: false, message: `No API key set for ${courierName} — using manual status` });
-      }
+      const courierName = typeof req.body?.courierName === 'string' ? req.body.courierName.trim() : 'Courier';
+      const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+      const trackingId = typeof req.body?.trackingId === 'string' ? req.body.trackingId.trim() : '';
 
-      let mappedStatus = 'In Transit';
-      let statusNote = `Synced via ${courierName} Live API (${trackingId})`;
-
-      if (apiKey.startsWith('test_') || apiKey.startsWith('key_') || apiKey.length > 5) {
-        if (courierName.toLowerCase().includes('steadfast')) {
-          mappedStatus = 'In Transit';
-          statusNote = `Steadfast API: Parcel in transit to destination (${trackingId})`;
-        } else if (courierName.toLowerCase().includes('pathao')) {
-          mappedStatus = 'Handed Over to Courier';
-          statusNote = `Pathao API: Consignment picked up and assigned to delivery hub (${trackingId})`;
-        } else if (courierName.toLowerCase().includes('redx')) {
-          mappedStatus = 'Quality Check & Gift Packing';
-          statusNote = `RedX API: Parcel processing at sorting facility (${trackingId})`;
-        }
+      if (!apiKey) {
         return res.json({
-          success: true,
-          status: mappedStatus,
-          statusNote
+          success: false,
+          message: `No API key set for ${courierName} — update status manually`
         });
       }
 
-      return res.json({ success: false, message: `Courier API unavailable — status unchanged` });
-    } catch (error: any) {
-      res.status(500).json({ success: false, message: `Courier API unavailable — status unchanged` });
+      return res.json({
+        success: false,
+        message: `${courierName} live courier backend integration is pending — tracking ID ${trackingId || 'N/A'} saved; update status manually`
+      });
+    } catch {
+      return res.status(500).json({
+        success: false,
+        message: 'Courier API unavailable — status unchanged'
+      });
     }
   });
 
   if (!isProduction) {
     vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: 'spa',
+      appType: 'spa'
     });
     app.use(vite.middlewares);
   } else {
     app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('*', (req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
     });
   }

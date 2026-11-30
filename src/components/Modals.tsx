@@ -1,0 +1,1256 @@
+import React, { useState } from 'react';
+import {
+  X,
+  Copy,
+  RefreshCw,
+  MessageCircle,
+  Truck,
+  Package,
+  CheckCircle2,
+  Clock,
+  AlertCircle
+} from 'lucide-react';
+import {
+  ORDER_STATUSES,
+  type CourierOption,
+  type Order,
+  type OrderStatus,
+  type Product,
+  type Profile,
+  type SiteContent,
+  type WalletRow,
+  type WithdrawalRequest
+} from '../types';
+import {
+  computeOrderProfit,
+  computeOrderTotal,
+  getOrderStatusBadgeClass,
+  shortOrderCode,
+  shortWithdrawalCode
+} from '../lib/db';
+
+const TIMELINE_STAGES: OrderStatus[] = [
+  'Order Received',
+  'Crafting / Customizing',
+  'Quality Check & Gift Packing',
+  'Handed Over to Courier',
+  'In Transit',
+  'Delivered'
+];
+
+export function ProductDetailsModal({
+  product,
+  sellerName,
+  isAdmin,
+  canOrder,
+  onClose,
+  onCopyCaption,
+  onOrderProduct,
+  onMessageAboutProduct
+}: {
+  product: Product;
+  sellerName: string;
+  isAdmin: boolean;
+  canOrder: boolean;
+  onClose: () => void;
+  onCopyCaption: (text: string) => void;
+  onOrderProduct: (product: Product) => void;
+  onMessageAboutProduct: (product: Product) => void;
+}) {
+  const profit = Math.max(0, Number(product.mrp) - Number(product.price));
+  return (
+    <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="flex justify-between items-start gap-3">
+          <div>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+              {product.category} • {product.condition}
+            </span>
+            <h3 className="text-xl font-bold text-[#022448] mt-1">{product.title}</h3>
+            <p className="text-xs text-stone-500 mt-0.5">Listed by: {sellerName}</p>
+          </div>
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {product.image_url && (
+          <img
+            src={product.image_url}
+            alt={product.title}
+            className="w-full h-64 object-cover rounded-2xl border border-stone-200 bg-stone-100"
+          />
+        )}
+
+        <div className="grid grid-cols-3 gap-3 text-center">
+          <div className="p-3 bg-stone-50 rounded-2xl border border-stone-200">
+            <span className="text-[11px] text-stone-500 block">Reseller Price</span>
+            <span className="text-lg font-bold font-mono text-stone-900">৳{product.price}</span>
+          </div>
+          <div className="p-3 bg-stone-50 rounded-2xl border border-stone-200">
+            <span className="text-[11px] text-stone-500 block">MRP</span>
+            <span className="text-lg font-bold font-mono text-[#022448]">৳{product.mrp}</span>
+          </div>
+          <div className="p-3 bg-emerald-50 rounded-2xl border border-emerald-200">
+            <span className="text-[11px] text-emerald-700 block">Profit / Unit</span>
+            <span className="text-lg font-bold font-mono text-emerald-800">৳{profit}</span>
+          </div>
+        </div>
+
+        {product.description && (
+          <div className="space-y-1">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-stone-500">Description</h4>
+            <p className="text-sm text-stone-700 whitespace-pre-wrap">{product.description}</p>
+          </div>
+        )}
+
+        {product.caption && (
+          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#022448]">Bengali Selling Caption</span>
+              <button
+                type="button"
+                onClick={() => onCopyCaption(product.caption)}
+                className="px-3 py-1 rounded-lg bg-white border border-stone-200 hover:bg-stone-100 text-xs font-semibold text-stone-700 flex items-center gap-1"
+              >
+                <Copy className="w-3.5 h-3.5" /> Copy
+              </button>
+            </div>
+            <p className="text-sm text-stone-800 whitespace-pre-wrap">{product.caption}</p>
+          </div>
+        )}
+
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => onMessageAboutProduct(product)}
+            className="px-4 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-semibold flex items-center gap-1.5"
+          >
+            <MessageCircle className="w-4 h-4" /> Message {isAdmin ? 'Seller' : 'Admin'}
+          </button>
+          {!isAdmin && canOrder && (
+            <button
+              type="button"
+              onClick={() => onOrderProduct(product)}
+              className="px-5 py-2.5 rounded-xl bg-[#022448] hover:bg-[#021c38] text-white text-xs font-semibold"
+            >
+              Create Manual Order
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function OrderInspectionModal({
+  order,
+  products,
+  sellerName,
+  onClose,
+  onSyncTracking,
+  onMessageOrder
+}: {
+  order: Order;
+  products: Product[];
+  sellerName: string;
+  onClose: () => void;
+  onSyncTracking: (order: Order) => void;
+  onMessageOrder: (order: Order) => void;
+}) {
+  const computedTotal = computeOrderTotal(order);
+  const profit = computeOrderProfit(order, products);
+  const stageIndex = TIMELINE_STAGES.indexOf(order.status);
+  const isTerminalNegative = order.status === 'Cancelled' || order.status === 'Returned';
+
+  return (
+    <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="flex justify-between items-start gap-3">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-xl font-bold text-[#022448]">{shortOrderCode(order.id)}</h3>
+              <span className={`px-3 py-1 rounded-full text-xs font-semibold ${getOrderStatusBadgeClass(order.status)}`}>
+                {order.status}
+              </span>
+            </div>
+            <p className="text-xs text-stone-500 mt-1">
+              Created {new Date(order.created_at).toLocaleString()} • Assigned Seller: {sellerName}
+            </p>
+          </div>
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-1 text-xs">
+            <span className="font-bold text-stone-500 uppercase tracking-wider text-[10px]">Customer</span>
+            <p className="font-bold text-sm text-stone-900">{order.customerName}</p>
+            {order.customerPhone && <p className="font-mono text-stone-700">{order.customerPhone}</p>}
+            <p className="text-stone-600">{order.customerAddress || order.address}</p>
+            {order.giftNote && <p className="text-amber-800 pt-1 font-medium">Note: {order.giftNote}</p>}
+          </div>
+
+          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-1 text-xs">
+            <span className="font-bold text-stone-500 uppercase tracking-wider text-[10px]">Courier & Totals</span>
+            <p className="font-bold text-sm text-[#022448] flex items-center gap-1.5">
+              <Truck className="w-4 h-4" /> {order.courier} {order.tracking_id ? `(${order.tracking_id})` : ''}
+            </p>
+            <p className="font-mono text-stone-700">Subtotal: ৳{order.subtotal} + Delivery: ৳{order.delivery_charge}</p>
+            {order.advancePaid > 0 && <p className="font-mono text-stone-700">Advance Paid: -৳{order.advancePaid}</p>}
+            <p className="font-mono font-bold text-stone-900">Total / COD: ৳{computedTotal}</p>
+            <p className="font-mono font-bold text-emerald-700">Seller Profit: ৳{profit}</p>
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-stone-500">Order Items</h4>
+          <div className="divide-y divide-stone-200 border border-stone-200 rounded-2xl overflow-hidden">
+            {order.items.length === 0 ? (
+              <div className="p-4 text-xs text-stone-500">No item rows linked.</div>
+            ) : (
+              order.items.map((item) => {
+                const prod = products.find((p) => p.id === item.product_id);
+                return (
+                  <div key={item.id} className="p-3.5 flex items-center justify-between gap-3 text-sm bg-white">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Package className="w-4 h-4 text-stone-400 shrink-0" />
+                      <span className="font-semibold text-stone-900 truncate">
+                        {prod?.title || 'Product'} × {item.qty}
+                      </span>
+                    </div>
+                    <span className="font-mono font-bold text-stone-800 shrink-0">৳{item.price * item.qty}</span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-stone-500">Fulfillment Timeline</h4>
+          {isTerminalNegative ? (
+            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4" /> This order is marked as {order.status}.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {TIMELINE_STAGES.map((stage, idx) => {
+                const done = stageIndex >= idx;
+                return (
+                  <div
+                    key={stage}
+                    className={`p-2.5 rounded-xl border text-xs flex items-center gap-2 ${
+                      done
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900 font-semibold'
+                        : 'bg-stone-50 border-stone-200 text-stone-400'
+                    }`}
+                  >
+                    {done ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <Clock className="w-3.5 h-3.5 shrink-0" />}
+                    <span className="truncate">{stage}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => onMessageOrder(order)}
+            className="px-4 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-semibold flex items-center gap-1.5"
+          >
+            <MessageCircle className="w-3.5 h-3.5" /> Message about Order
+          </button>
+          <button
+            type="button"
+            onClick={() => onSyncTracking(order)}
+            className="px-4 py-2 rounded-xl bg-[#022448] hover:bg-[#021c38] text-white text-xs font-semibold flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Sync Courier Status
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ProductEditorModal({
+  mode,
+  initial,
+  categories,
+  sellers,
+  busy,
+  onClose,
+  onSave
+}: {
+  mode: 'add' | 'edit';
+  initial?: Product | null;
+  categories: string[];
+  sellers: Profile[];
+  busy: boolean;
+  onClose: () => void;
+  onSave: (data: {
+    id?: string;
+    title: string;
+    category: string;
+    condition: string;
+    price: number;
+    mrp: number;
+    status: string;
+    seller_id: string | null;
+    description: string;
+    caption: string;
+    image_url: string;
+  }) => Promise<void>;
+}) {
+  const [title, setTitle] = useState(initial?.title || '');
+  const [category, setCategory] = useState(initial?.category || categories[0] || 'Miniature Bookshelves');
+  const [condition, setCondition] = useState(initial?.condition || 'Handmade');
+  const [price, setPrice] = useState(initial ? String(initial.price) : '1250');
+  const [mrp, setMrp] = useState(initial ? String(initial.mrp) : '1850');
+  const [status, setStatus] = useState(initial?.status || 'In Stock');
+  const [sellerId, setSellerId] = useState(initial?.seller_id || '');
+  const [description, setDescription] = useState(initial?.description || '');
+  const [caption, setCaption] = useState(initial?.caption || '');
+  const [imageUrl, setImageUrl] = useState(initial?.image_url || '');
+
+  const profitPreview = Math.max(0, (Number(mrp) || 0) - (Number(price) || 0));
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSave({
+      id: initial?.id,
+      title: title.trim(),
+      category,
+      condition,
+      price: Math.max(0, Number(price) || 0),
+      mrp: Math.max(0, Number(mrp) || 0),
+      status,
+      seller_id: sellerId || null,
+      description,
+      caption,
+      image_url: imageUrl.trim()
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="flex justify-between items-center">
+          <h3 className="text-xl font-bold text-[#022448]">
+            {mode === 'add' ? 'Add New Product' : 'Edit Product'}
+          </h3>
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-stone-700 mb-1">Product Title</label>
+            <input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-semibold"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Category</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              >
+                {categories.map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Stock Status</label>
+              <select
+                value={status}
+                onChange={(e) => setStatus(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              >
+                <option value="In Stock">In Stock</option>
+                <option value="Low Stock">Low Stock</option>
+                <option value="Made to Order">Made to Order</option>
+                <option value="Out of Stock">Out of Stock</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Reseller Price (৳)</label>
+              <input
+                type="number"
+                min={0}
+                required
+                value={price}
+                onChange={(e) => setPrice(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">MRP (৳)</label>
+              <input
+                type="number"
+                min={0}
+                required
+                value={mrp}
+                onChange={(e) => setMrp(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-emerald-700 mb-1">Profit (৳)</label>
+              <div className="px-3 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-sm font-mono font-bold text-emerald-800">
+                ৳{profitPreview}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Condition</label>
+              <select
+                value={condition}
+                onChange={(e) => setCondition(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              >
+                <option value="Handmade">Handmade</option>
+                <option value="New">New</option>
+                <option value="Custom">Custom</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Assigned Seller (Optional)</label>
+              <select
+                value={sellerId}
+                onChange={(e) => setSellerId(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              >
+                <option value="">Admin / Catalog Item</option>
+                {sellers.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name} ({s.shop_name || s.email})</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-stone-700 mb-1">Image URL</label>
+            <input
+              type="text"
+              placeholder="https://..."
+              value={imageUrl}
+              onChange={(e) => setImageUrl(e.target.value)}
+              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-stone-700 mb-1">Description</label>
+            <textarea
+              rows={2}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-stone-700 mb-1">Bengali Caption (No price)</label>
+            <textarea
+              rows={2}
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+          >
+            {busy ? 'Saving...' : mode === 'add' ? 'Save Product to Supabase' : 'Update Product'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export function EditOrderModal({
+  order,
+  couriers,
+  busy,
+  onClose,
+  onSave
+}: {
+  order: Order;
+  couriers: CourierOption[];
+  busy: boolean;
+  onClose: () => void;
+  onSave: (updated: Order) => Promise<void>;
+}) {
+  const [customerName, setCustomerName] = useState(order.customerName);
+  const [customerPhone, setCustomerPhone] = useState(order.customerPhone);
+  const [customerAddress, setCustomerAddress] = useState(order.customerAddress);
+  const [giftNote, setGiftNote] = useState(order.giftNote);
+  const [subtotal, setSubtotal] = useState(String(order.subtotal));
+  const [deliveryCharge, setDeliveryCharge] = useState(String(order.delivery_charge));
+  const [advancePaid, setAdvancePaid] = useState(String(order.advancePaid));
+  const [courier, setCourier] = useState(order.courier);
+  const [trackingId, setTrackingId] = useState(order.tracking_id);
+  const [status, setStatus] = useState<OrderStatus>(order.status);
+
+  const liveTotal = Math.max(0, (Number(subtotal) || 0) + (Number(deliveryCharge) || 0) - (Number(advancePaid) || 0));
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSave({
+      ...order,
+      customerName: customerName.trim(),
+      customerPhone: customerPhone.trim(),
+      customerAddress: customerAddress.trim(),
+      giftNote: giftNote.trim(),
+      subtotal: Math.max(0, Number(subtotal) || 0),
+      delivery_charge: Math.max(0, Number(deliveryCharge) || 0),
+      advancePaid: Math.max(0, Number(advancePaid) || 0),
+      total: liveTotal,
+      courier,
+      tracking_id: trackingId.trim(),
+      status
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="flex justify-between items-center">
+          <h3 className="text-xl font-bold text-[#022448]">Edit Order {shortOrderCode(order.id)}</h3>
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Customer Name</label>
+              <input
+                type="text"
+                required
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Customer Phone</label>
+              <input
+                type="text"
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-stone-700 mb-1">Delivery Address</label>
+            <input
+              type="text"
+              required
+              value={customerAddress}
+              onChange={(e) => setCustomerAddress(e.target.value)}
+              className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+            />
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Selling Price (৳)</label>
+              <input
+                type="number"
+                min={0}
+                value={subtotal}
+                onChange={(e) => setSubtotal(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Delivery (৳)</label>
+              <input
+                type="number"
+                min={0}
+                value={deliveryCharge}
+                onChange={(e) => setDeliveryCharge(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Advance (৳)</label>
+              <input
+                type="number"
+                min={0}
+                value={advancePaid}
+                onChange={(e) => setAdvancePaid(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 flex justify-between items-center text-xs font-mono">
+            <span className="text-stone-600">Computed Total / COD:</span>
+            <span className="font-bold text-base text-[#022448]">৳{liveTotal}</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Courier</label>
+              <select
+                value={courier}
+                onChange={(e) => setCourier(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              >
+                {couriers.map((c) => (
+                  <option key={c.id} value={c.name}>{c.name}</option>
+                ))}
+                {!couriers.some((c) => c.name === courier) && (
+                  <option value={courier}>{courier}</option>
+                )}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Tracking ID</label>
+              <input
+                type="text"
+                value={trackingId}
+                onChange={(e) => setTrackingId(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-stone-700 mb-1">Order Status</label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as OrderStatus)}
+              className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-semibold"
+            >
+              {ORDER_STATUSES.map((st) => (
+                <option key={st} value={st}>{st}</option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-stone-700 mb-1">Gift Note (Optional)</label>
+            <input
+              type="text"
+              value={giftNote}
+              onChange={(e) => setGiftNote(e.target.value)}
+              className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+          >
+            {busy ? 'Saving...' : 'Save Order Changes'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export function AdminCreateOrderModal({
+  products,
+  sellers,
+  couriers,
+  siteContent,
+  busy,
+  onClose,
+  onCreate
+}: {
+  products: Product[];
+  sellers: Profile[];
+  couriers: CourierOption[];
+  siteContent: SiteContent;
+  busy: boolean;
+  onClose: () => void;
+  onCreate: (payload: {
+    sellerId: string;
+    productId: string;
+    qty: number;
+    sellingPrice: number;
+    deliveryCharge: number;
+    advancePaid: number;
+    courier: string;
+    trackingId: string;
+    customerName: string;
+    customerPhone: string;
+    customerAddress: string;
+    giftNote: string;
+  }) => Promise<void>;
+}) {
+  const firstProduct = products[0];
+  const firstCourier = couriers[0];
+  const [sellerId, setSellerId] = useState(sellers[0]?.id || '');
+  const [productId, setProductId] = useState(firstProduct?.id || '');
+  const [qty, setQty] = useState('1');
+  const [sellingPrice, setSellingPrice] = useState(String(firstProduct?.mrp || 0));
+  const [zone, setZone] = useState<'inside' | 'outside'>('inside');
+  const [advancePaid, setAdvancePaid] = useState('0');
+  const [courierName, setCourierName] = useState(firstCourier?.name || 'Steadfast');
+  const [trackingId, setTrackingId] = useState(
+    `${firstCourier?.prefix || 'TRK-'}${Math.floor(100000 + Math.random() * 900000)}`
+  );
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [customerAddress, setCustomerAddress] = useState('');
+  const [giftNote, setGiftNote] = useState('');
+
+  const deliveryCharge = zone === 'inside' ? siteContent.insideDhakaCost : siteContent.outsideDhakaCost;
+  const subtotal = (Number(sellingPrice) || 0) * Math.max(1, Number(qty) || 1);
+  const liveTotal = Math.max(0, subtotal + deliveryCharge - (Number(advancePaid) || 0));
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!productId) return;
+    await onCreate({
+      sellerId,
+      productId,
+      qty: Math.max(1, Number(qty) || 1),
+      sellingPrice: Math.max(0, Number(sellingPrice) || 0),
+      deliveryCharge,
+      advancePaid: Math.max(0, Number(advancePaid) || 0),
+      courier: courierName,
+      trackingId: trackingId.trim(),
+      customerName: customerName.trim(),
+      customerPhone: customerPhone.trim(),
+      customerAddress: customerAddress.trim(),
+      giftNote: giftNote.trim()
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="flex justify-between items-center">
+          <h3 className="text-xl font-bold text-[#022448]">Create Order (Admin)</h3>
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {products.length === 0 ? (
+          <p className="text-sm text-stone-500 py-6 text-center">
+            Add at least one product first before creating an order.
+          </p>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Assign to Seller</label>
+                <select
+                  value={sellerId}
+                  onChange={(e) => setSellerId(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                >
+                  <option value="">Unassigned (Admin)</option>
+                  {sellers.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name} ({s.shop_name || s.email})</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Product</label>
+                <select
+                  value={productId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setProductId(nextId);
+                    const p = products.find((item) => item.id === nextId);
+                    if (p) setSellingPrice(String(p.mrp));
+                  }}
+                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                >
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>{p.title} (MRP ৳{p.mrp})</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Customer Name</label>
+                <input
+                  type="text"
+                  required
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Customer Phone</label>
+                <input
+                  type="tel"
+                  required
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Delivery Address</label>
+              <input
+                type="text"
+                required
+                value={customerAddress}
+                onChange={(e) => setCustomerAddress(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Unit Price (৳)</label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={sellingPrice}
+                  onChange={(e) => setSellingPrice(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Qty</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={qty}
+                  onChange={(e) => setQty(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Advance (৳)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={advancePaid}
+                  onChange={(e) => setAdvancePaid(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Delivery Zone</label>
+                <select
+                  value={zone}
+                  onChange={(e) => setZone(e.target.value as 'inside' | 'outside')}
+                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                >
+                  <option value="inside">Inside Dhaka (৳{siteContent.insideDhakaCost})</option>
+                  <option value="outside">Outside Dhaka (৳{siteContent.outsideDhakaCost})</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Courier</label>
+                <select
+                  value={courierName}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setCourierName(next);
+                    const c = couriers.find((item) => item.name === next);
+                    if (c) setTrackingId(`${c.prefix}${Math.floor(100000 + Math.random() * 900000)}`);
+                  }}
+                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                >
+                  {couriers.map((c) => (
+                    <option key={c.id} value={c.name}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Tracking ID</label>
+                <input
+                  type="text"
+                  value={trackingId}
+                  onChange={(e) => setTrackingId(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Gift Note (Optional)</label>
+              <input
+                type="text"
+                value={giftNote}
+                onChange={(e) => setGiftNote(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              />
+            </div>
+
+            <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 flex justify-between items-center text-xs font-mono">
+              <span className="text-stone-600">Total / COD:</span>
+              <span className="font-bold text-base text-[#022448]">৳{liveTotal}</span>
+            </div>
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+            >
+              {busy ? 'Creating...' : 'Create Order'}
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function EditProfileModal({
+  profile,
+  busy,
+  onClose,
+  onSave
+}: {
+  profile: Profile;
+  busy: boolean;
+  onClose: () => void;
+  onSave: (updated: Profile) => Promise<void>;
+}) {
+  const [name, setName] = useState(profile.name);
+  const [shopName, setShopName] = useState(profile.shop_name);
+  const [phone, setPhone] = useState(profile.phone);
+  const [address, setAddress] = useState(profile.address);
+  const [payoutMethod, setPayoutMethod] = useState<'Bkash' | 'Nagad'>(profile.payout_method);
+  const [payoutNumber, setPayoutNumber] = useState(profile.payout_number);
+  const [status, setStatus] = useState(profile.status);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSave({
+      ...profile,
+      name: name.trim(),
+      shop_name: shopName.trim(),
+      phone: phone.trim(),
+      address: address.trim(),
+      payout_method: payoutMethod,
+      payout_number: payoutNumber.trim(),
+      status: profile.role === 'admin' ? 'approved' : status
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5">
+        <div className="flex justify-between items-center">
+          <h3 className="text-xl font-bold text-[#022448]">Edit User Profile</h3>
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="p-3 bg-stone-50 rounded-xl border border-stone-200 text-xs text-stone-600 flex justify-between">
+            <span>Email: <strong>{profile.email}</strong></span>
+            <span className="uppercase font-bold text-[#022448]">{profile.role}</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Full Name</label>
+              <input
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Shop Name</label>
+              <input
+                type="text"
+                value={shopName}
+                onChange={(e) => setShopName(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Phone</label>
+              <input
+                type="text"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Address</label>
+              <input
+                type="text"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Payout Method</label>
+              <select
+                value={payoutMethod}
+                onChange={(e) => setPayoutMethod(e.target.value as 'Bkash' | 'Nagad')}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              >
+                <option value="Bkash">Bkash</option>
+                <option value="Nagad">Nagad</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Payout Number</label>
+              <input
+                type="text"
+                value={payoutNumber}
+                onChange={(e) => setPayoutNumber(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          {profile.role !== 'admin' && (
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Approval Status</label>
+              <select
+                value={status}
+                onChange={(e) => setStatus(e.target.value as Profile['status'])}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-semibold"
+              >
+                <option value="pending">Pending</option>
+                <option value="approved">Approved</option>
+                <option value="rejected">Rejected</option>
+              </select>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+          >
+            {busy ? 'Saving...' : 'Save Profile'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export function AdjustWalletModal({
+  profile,
+  wallet,
+  busy,
+  onClose,
+  onSave
+}: {
+  profile: Profile;
+  wallet: WalletRow;
+  busy: boolean;
+  onClose: () => void;
+  onSave: (available: number, pending: number) => Promise<void>;
+}) {
+  const [available, setAvailable] = useState(String(wallet.available_balance));
+  const [pending, setPending] = useState(String(wallet.pending_profit));
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSave(Math.max(0, Number(available) || 0), Math.max(0, Number(pending) || 0));
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5">
+        <div className="flex justify-between items-center">
+          <div>
+            <h3 className="text-lg font-bold text-[#022448]">Adjust Seller Wallet</h3>
+            <p className="text-xs text-stone-500">{profile.name} ({profile.shop_name || profile.email})</p>
+          </div>
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-stone-700 mb-1">Available Balance (৳)</label>
+            <input
+              type="number"
+              min={0}
+              required
+              value={available}
+              onChange={(e) => setAvailable(e.target.value)}
+              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono font-bold"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-stone-700 mb-1">Pending Profit (৳)</label>
+            <input
+              type="number"
+              min={0}
+              required
+              value={pending}
+              onChange={(e) => setPending(e.target.value)}
+              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono font-bold"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+          >
+            {busy ? 'Saving...' : 'Update Wallet in Supabase'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export function EditWithdrawalModal({
+  withdrawal,
+  sellerName,
+  busy,
+  onClose,
+  onSave
+}: {
+  withdrawal: WithdrawalRequest;
+  sellerName: string;
+  busy: boolean;
+  onClose: () => void;
+  onSave: (updated: WithdrawalRequest) => Promise<void>;
+}) {
+  const [method, setMethod] = useState<'Bkash' | 'Nagad'>(withdrawal.method);
+  const [number, setNumber] = useState(withdrawal.number);
+  const [amount, setAmount] = useState(String(withdrawal.amount));
+  const [status, setStatus] = useState<WithdrawalRequest['status']>(withdrawal.status);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSave({
+      ...withdrawal,
+      method,
+      number: number.trim(),
+      amount: Math.max(0, Number(amount) || 0),
+      status
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5">
+        <div className="flex justify-between items-center">
+          <div>
+            <h3 className="text-lg font-bold text-[#022448]">Edit Payout {shortWithdrawalCode(withdrawal.id)}</h3>
+            <p className="text-xs text-stone-500">{sellerName}</p>
+          </div>
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Method</label>
+              <select
+                value={method}
+                onChange={(e) => setMethod(e.target.value as 'Bkash' | 'Nagad')}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              >
+                <option value="Bkash">Bkash</option>
+                <option value="Nagad">Nagad</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Amount (৳)</label>
+              <input
+                type="number"
+                min={0}
+                required
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-stone-700 mb-1">Account Number</label>
+            <input
+              type="text"
+              required
+              value={number}
+              onChange={(e) => setNumber(e.target.value)}
+              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-stone-700 mb-1">Status</label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as WithdrawalRequest['status'])}
+              className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-semibold"
+            >
+              <option value="Pending">Pending</option>
+              <option value="Approved">Approved</option>
+              <option value="Rejected">Rejected</option>
+            </select>
+          </div>
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+          >
+            {busy ? 'Saving...' : 'Save Payout Changes'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}

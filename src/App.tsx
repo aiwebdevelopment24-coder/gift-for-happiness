@@ -971,7 +971,7 @@ export default function App() {
             </div>
             <div>
               <span className="text-base font-bold text-[#022448] block leading-tight">{siteSettings.siteName}</span>
-              <span className="text-[11px] text-stone-500 block leading-tight">{siteSettings.tagline}</span>
+              <span className="hidden sm:block text-[11px] text-stone-500 leading-tight">{siteSettings.tagline}</span>
             </div>
           </button>
 
@@ -989,7 +989,7 @@ export default function App() {
                     ['payouts', 'Payouts'],
                     ['users', 'Users'],
                     ['messages', 'Messages'],
-                    ['content', 'Site Content'],
+                    
                     ['settings', 'Site Settings']
                   ] as [AdminTab, string][]
                 ).map(([tab, label]) => (
@@ -1066,7 +1066,7 @@ export default function App() {
         </div>
 
         {/* Mobile Nav Bar */}
-        <div className="lg:hidden border-t border-stone-200 px-4 py-2 flex items-center gap-1.5 overflow-x-auto bg-white">
+        <div className="lg:hidden border-t border-stone-200 px-4 py-3 flex flex-wrap items-center gap-2 bg-white">
           {isAdmin
             ? (
                 [
@@ -1078,7 +1078,7 @@ export default function App() {
                   ['payouts', `Payouts (${withdrawals.length})`],
                   ['users', `Users (${profiles.length})`],
                   ['messages', `Messages (${messages.length})`],
-                  ['content', 'Content'],
+                  
                   ['settings', 'Settings']
                 ] as [AdminTab, string][]
               ).map(([tab, label]) => (
@@ -1089,7 +1089,7 @@ export default function App() {
                     closeAllModals();
                     setAdminTab(tab);
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-2.5 rounded-xl text-sm font-bold ${
                     adminTab === tab ? 'bg-[#022448] text-white' : 'bg-stone-100 text-stone-700'
                   }`}
                 >
@@ -1114,7 +1114,7 @@ export default function App() {
                     closeAllModals();
                     setSellerTab(tab);
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-2.5 rounded-xl text-sm font-bold ${
                     sellerTab === tab ? 'bg-[#022448] text-white' : 'bg-stone-100 text-stone-700'
                   }`}
                 >
@@ -2023,39 +2023,6 @@ export default function App() {
         {/* ============================================================ */}
         {isAdmin && (
           <div className="space-y-6">
-            {/* Admin Tab Bar */}
-            <div className="flex flex-wrap gap-2">
-              {(
-                [
-                  ['catalog', `Products (${products.length})`],
-                  ['couriers', `Couriers (${couriers.length})`],
-                  ['queue', `Crafting Queue (${activeQueueOrders.length})`],
-                  ['orders', `All Orders (${orders.length})`],
-                  ['resellers', `Applications (${pendingSellers.length})`],
-                  ['payouts', `Payouts (${withdrawals.length})`],
-                  ['users', `Users (${profiles.length})`],
-                  ['messages', `Messages (${messages.length})`],
-                  ['content', 'Site Content'],
-                  ['settings', 'Site Settings']
-                ] as [AdminTab, string][]
-              ).map(([tab, label]) => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => {
-                    closeAllModals();
-                    setAdminTab(tab);
-                  }}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                    adminTab === tab
-                      ? 'bg-[#022448] text-white shadow-sm'
-                      : 'bg-white border border-stone-200 text-stone-700 hover:bg-stone-100'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
 
             {/* ADMIN: PRODUCTS */}
             {adminTab === 'catalog' && (
@@ -2823,7 +2790,7 @@ export default function App() {
                   </p>
                 </div>
 
-                <form onSubmit={handleSaveSiteSettings} className="space-y-4">
+                <button type="button" onClick={() => setAdminTab('content')} className="w-full text-left px-4 py-3 bg-[#022448] text-white rounded-xl text-sm font-bold">Edit Site Content & Delivery Charges</button><form onSubmit={handleSaveSiteSettings} className="space-y-4">
                   <div>
                     <label className="block text-xs font-semibold text-stone-700 mb-1">Website Name</label>
                     <input
@@ -2841,15 +2808,6 @@ export default function App() {
                       value={siteSettings.tagline}
                       onChange={(e) => setSiteSettings({ ...siteSettings, tagline: e.target.value })}
                       className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">Support Phone</label>
-                    <input
-                      type="text"
-                      value={siteSettings.supportPhone}
-                      onChange={(e) => setSiteSettings({ ...siteSettings, supportPhone: e.target.value })}
-                      className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
                     />
                   </div>
                   <div>

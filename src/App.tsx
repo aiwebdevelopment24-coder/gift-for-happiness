@@ -166,7 +166,7 @@ export default function App() {
   const [orderGiftNote, setOrderGiftNote] = useState('');
 
   // Seller: Wallet Withdrawal form
-  const [wdrMethod, setWdrMethod] = useState<'Bkash' | 'Nagad'>('Bkash');
+  const [wdrMethod, setWdrMethod] = useState<'bKash' | 'Nagad'>('bKash');
   const [wdrNumber, setWdrNumber] = useState('');
   const [wdrAmount, setWdrAmount] = useState('');
 
@@ -175,7 +175,7 @@ export default function App() {
   const [profileShopName, setProfileShopName] = useState('');
   const [profilePhone, setProfilePhone] = useState('');
   const [profileAddress, setProfileAddress] = useState('');
-  const [profilePayoutMethod, setProfilePayoutMethod] = useState<'Bkash' | 'Nagad'>('Bkash');
+  const [profilePayoutMethod, setProfilePayoutMethod] = useState<'bKash' | 'Nagad'>('bKash');
   const [profilePayoutNumber, setProfilePayoutNumber] = useState('');
 
   // Admin: Couriers form
@@ -246,9 +246,9 @@ export default function App() {
     setProfileShopName(p.shop_name || '');
     setProfilePhone(p.phone || '');
     setProfileAddress(p.address || '');
-    setProfilePayoutMethod(p.payout_method === 'Nagad' ? 'Nagad' : 'Bkash');
+    setProfilePayoutMethod(p.payout_method === 'Nagad' ? 'Nagad' : 'bKash');
     setProfilePayoutNumber(p.payout_number || p.phone || '');
-    setWdrMethod(p.payout_method === 'Nagad' ? 'Nagad' : 'Bkash');
+    setWdrMethod(p.payout_method === 'Nagad' ? 'Nagad' : 'bKash');
     setWdrNumber(p.payout_number || p.phone || '');
   }, []);
 
@@ -690,7 +690,7 @@ export default function App() {
       return;
     }
     if (!wdrNumber.trim()) {
-      showToast('Enter your Bkash or Nagad number.');
+      showToast('Enter your bKash or Nagad number.');
       return;
     }
 
@@ -1808,10 +1808,10 @@ export default function App() {
                         <label className="block text-xs font-semibold text-stone-700 mb-1">Method</label>
                         <select
                           value={wdrMethod}
-                          onChange={(e) => setWdrMethod(e.target.value as 'Bkash' | 'Nagad')}
+                          onChange={(e) => setWdrMethod(e.target.value as 'bKash' | 'Nagad')}
                           className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
                         >
-                          <option value="Bkash">Bkash</option>
+                          <option value="bKash">bKash</option>
                           <option value="Nagad">Nagad</option>
                         </select>
                       </div>
@@ -1988,15 +1988,15 @@ export default function App() {
                       <label className="block text-xs font-semibold text-stone-700 mb-1">Payout Method</label>
                       <select
                         value={profilePayoutMethod}
-                        onChange={(e) => setProfilePayoutMethod(e.target.value as 'Bkash' | 'Nagad')}
+                        onChange={(e) => setProfilePayoutMethod(e.target.value as 'bKash' | 'Nagad')}
                         className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
                       >
-                        <option value="Bkash">Bkash</option>
+                        <option value="bKash">bKash</option>
                         <option value="Nagad">Nagad</option>
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Bkash / Nagad Number</label>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">bKash / Nagad Number</label>
                       <input
                         type="tel"
                         value={profilePayoutNumber}

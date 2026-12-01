@@ -222,7 +222,7 @@ export default function App() {
   const [orderCustomerAddress, setOrderCustomerAddress] = useState('');
   const [orderZone, setOrderZone] = useState<'inside' | 'outside'>('inside');
   const [orderCourierName, setOrderCourierName] = useState(DEFAULT_COURIERS[0].name);
-  const [orderTrackingId, setOrderTrackingId] = useState(`SF-${Math.floor(100000 + Math.random() * 900000)}`);
+  const [orderTrackingId, setOrderTrackingId] = useState('');
   const [orderAdvancePaid, setOrderAdvancePaid] = useState('0');
 
   // Seller: Wallet Withdrawal form
@@ -729,7 +729,7 @@ export default function App() {
       setOrderQty('1');
       setOrderAdvancePaid('0');
       const selectedCourier = couriers.find((c) => c.name === orderCourierName);
-      setOrderTrackingId(`${selectedCourier?.prefix || 'TRK-'}${Math.floor(100000 + Math.random() * 900000)}`);
+      setOrderTrackingId('');
       setSellerTab('orders');
       setInspectedOrder(created);
       showToast(`Order ${shortOrderCode(created.id)} saved to Supabase!`);

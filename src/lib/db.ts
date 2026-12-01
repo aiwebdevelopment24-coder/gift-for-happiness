@@ -513,7 +513,7 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
     supportPhone: map.get('support_phone') || siteContent.supportPhone || '',
     cloudinaryCloudName: (map.get('cloudinary_cloud_name') ?? '').trim(),
     cloudinaryUploadPreset: (map.get('cloudinary_upload_preset') ?? '').trim(),
-    heroBannerUrl: isSafeUrl(rawHeroBanner) ? rawHeroBanner.trim() : ''
+    heroBannerUrl: isSafeUrl(rawHeroBanner) ? rawHeroBanner.trim() : '', noticeTitle: map.get('notice_title') || '', noticeText: map.get('notice_text') || '', noticeVisible: map.get('notice_visible') === 'true', defaultCourierId: map.get('default_courier_id') || DEFAULT_SITE_SETTINGS.defaultCourierId,
   };
 
   return { siteSettings, siteContent, couriers };

@@ -242,6 +242,8 @@ export default function App() {
   const [courierCredDrafts, setCourierCredDrafts] = useState<
     Record<string, { apiKey?: string; secretKey?: string }>
   >({});
+  const [checkingSteadfastBalance, setCheckingSteadfastBalance] = useState(false);
+  const [steadfastBalances, setSteadfastBalances] = useState<Record<string, string>>({});
 
   // Modals
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -2052,7 +2054,7 @@ export default function App() {
             {adminTab === 'couriers' && (
               <div className="bg-white rounded-3xl border border-[#e6dfd0] p-6 sm:p-8 shadow-sm space-y-6 max-w-3xl">
                 <div>
-                  <h2 className="text-xl font-bold text-[#083b28]">Courier API Settings</h2><div className="mt-4"><label className="block text-xs font-semibold text-stone-700 mb-1">Default courier for new orders</label><select value={siteSettings.defaultCourierId || 'courier-steadfast'} onChange={async (e) => { const next = { ...siteSettings, defaultCourierId: e.target.value }; setSiteSettings(next); const client = getSupabaseClient(); if (client) { try { await upsertSiteSetting(client, 'default_courier_id', e.target.value); showToast('Default courier saved.'); } catch { showToast('Could not save the default courier.', 'error'); } } }} className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm">{couriers.map((c) => (<option key={c.id} value={c.id}>{c.name}</option>))}</select><p className="text-[11px] text-stone-500 mt-1">New manual orders use this courier.</p></div>
+                  <h2 className="text-xl font-bold text-[#083b28]">Courier API Settings</h2><div className="mt-4"><label className="block text-xs font-semibold text-stone-700 mb-1">Default courier for new orders</label><select value={siteSettings.defaultCourierId || 'courier-steadfast'} onChange={async (e) => { const next = { ...siteSettings, defaultCourierId: e.target.value }; setSiteSettings(next); const client = getSupabaseClient(); if (client) { try { await upsertSiteSetting(client, 'default_courier_id', e.target.value); showToast('Default courier saved.'); } catch { showToast('Could not save the default courier.'); } } }} className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm">{couriers.map((c) => (<option key={c.id} value={c.id}>{c.name}</option>))}</select><p className="text-[11px] text-stone-500 mt-1">New manual orders use this courier.</p></div>
                   <p className="text-xs text-stone-600 mt-1">
                     Only Admin manages couriers. Sellers pick from this list. Saved keys stay masked at all times — replace or clear them below and click Save.
                   </p>
@@ -2199,40 +2201,90 @@ export default function App() {
                             {renderCredentialField('apiKey', spec.primaryLabel, spec.primaryPlaceholder)}
                             {spec.mode === 'dual' &&
                               renderCredentialField('secretKey', spec.secondaryLabel, spec.secondaryPlaceholder)}
-                            <div className="flex justify-end">
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={async () => {
-                                  const nextApiKey =
-                                    draft.apiKey !== undefined ? draft.apiKey.trim() : (c.apiKey || '').trim();
-                                  const nextSecretKey =
-                                    spec.mode === 'dual'
-                                      ? draft.secretKey !== undefined
-                                        ? draft.secretKey.trim()
-                                        : (c.secretKey || '').trim()
-                                      : '';
-                                  const nextCouriers = couriers.map((item) =>
-                                    item.id === c.id
-                                      ? { ...item, apiKey: nextApiKey, secretKey: nextSecretKey }
-                                      : item
-                                  );
-                                  await saveCouriersToDb(nextCouriers, `Saved ${c.name} API settings to Supabase.`);
-                                  setCourierCredDrafts((prev) => {
-                                    const copy = { ...prev };
-                                    delete copy[c.id];
-                                    return copy;
-                                  });
-                                  setShowApiKeys((prev) => ({
-                                    ...prev,
-                                    [`${c.id}:apiKey`]: false,
-                                    [`${c.id}:secretKey`]: false
-                                  }));
-                                }}
-                                className="px-4 py-2 rounded-xl bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white text-xs font-semibold"
-                              >
-                                Save {c.name} Settings
-                              </button>
+                            <div className="space-y-1.5">
+                              <div className="flex flex-wrap items-center justify-end gap-2">
+                                {c.name.toLowerCase().includes('steadfast') && (
+                                  <button
+                                    type="button"
+                                    disabled={checkingSteadfastBalance}
+                                    onClick={async () => {
+                                      const savedApiKey = (c.apiKey || '').trim();
+                                      const savedSecretKey = (c.secretKey || '').trim();
+                                      if (!savedApiKey || !savedSecretKey) {
+                                        showToast('Steadfast API keys are not saved yet.');
+                                        return;
+                                      }
+                                      setCheckingSteadfastBalance(true);
+                                      try {
+                                        const res = await fetch('/api/steadfast-balance', {
+                                          method: 'POST',
+                                          headers: { 'Content-Type': 'application/json' },
+                                          body: JSON.stringify({
+                                            apiKey: savedApiKey,
+                                            secretKey: savedSecretKey
+                                          })
+                                        });
+                                        const data = await res.json().catch(() => ({}));
+                                        if (data?.success && data?.balance !== undefined && data?.balance !== null) {
+                                          const balanceText = String(data.balance);
+                                          setSteadfastBalances((prev) => ({
+                                            ...prev,
+                                            [c.id]: balanceText
+                                          }));
+                                          showToast(`Steadfast balance: ৳${balanceText}`);
+                                        } else {
+                                          showToast(data?.message || 'Could not fetch Steadfast balance.');
+                                        }
+                                      } catch {
+                                        showToast('Steadfast API unavailable — try again.');
+                                      } finally {
+                                        setCheckingSteadfastBalance(false);
+                                      }
+                                    }}
+                                    className="px-4 py-2 rounded-xl bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white text-xs font-semibold"
+                                  >
+                                    {checkingSteadfastBalance ? 'Checking...' : 'Check Balance'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    const nextApiKey =
+                                      draft.apiKey !== undefined ? draft.apiKey.trim() : (c.apiKey || '').trim();
+                                    const nextSecretKey =
+                                      spec.mode === 'dual'
+                                        ? draft.secretKey !== undefined
+                                          ? draft.secretKey.trim()
+                                          : (c.secretKey || '').trim()
+                                        : '';
+                                    const nextCouriers = couriers.map((item) =>
+                                      item.id === c.id
+                                        ? { ...item, apiKey: nextApiKey, secretKey: nextSecretKey }
+                                        : item
+                                    );
+                                    await saveCouriersToDb(nextCouriers, `Saved ${c.name} API settings to Supabase.`);
+                                    setCourierCredDrafts((prev) => {
+                                      const copy = { ...prev };
+                                      delete copy[c.id];
+                                      return copy;
+                                    });
+                                    setShowApiKeys((prev) => ({
+                                      ...prev,
+                                      [`${c.id}:apiKey`]: false,
+                                      [`${c.id}:secretKey`]: false
+                                    }));
+                                  }}
+                                  className="px-4 py-2 rounded-xl bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white text-xs font-semibold"
+                                >
+                                  Save {c.name} Settings
+                                </button>
+                              </div>
+                              {c.name.toLowerCase().includes('steadfast') && steadfastBalances[c.id] !== undefined && (
+                                <p className="text-right text-xs font-semibold text-[#083b28] font-mono tabular-nums">
+                                  Steadfast balance: ৳{steadfastBalances[c.id]}
+                                </p>
+                              )}
                             </div>
                           </div>
                         )}
@@ -2285,8 +2337,6 @@ export default function App() {
                   </button>
                 </form>
               </div>
-            )}
-
             )}
 
             {/* ADMIN: ALL ORDERS */}
@@ -2931,9 +2981,9 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="space-y-3 pt-2 border-t border-[#ece5d5]"><h3 className="text-sm font-bold text-[#083b28]">Notice Board</h3><div><label className="block text-xs font-semibold text-stone-700 mb-1">Notice Title</label><input type="text" value={siteSettings.noticeTitle || ''} onChange={(e) => setSiteSettings({ ...siteSettings, noticeTitle: e.target.value })} placeholder="Notice title" className="w-full px-3.5 py-2.5 bg-white border border-[#dfd7c5] rounded-xl text-sm" /></div><div><label className="block text-xs font-semibold text-stone-700 mb-1">Notice Text</label><textarea value={siteSettings.noticeText || ''} onChange={(e) => setSiteSettings({ ...siteSettings, noticeText: e.target.value })} placeholder="Write the notice sellers will see on the home page..." rows={3} className="w-full px-3.5 py-2.5 bg-white border border-[#dfd7c5] rounded-xl text-sm" /></div><label className="flex items-center gap-2 text-sm font-semibold text-stone-700"><input type="checkbox" checked={!!siteSettings.noticeVisible} onChange={(e) => setSiteSettings({ ...siteSettings, noticeVisible: e.target.checked })} className="w-4 h-4 accent-[#0d5c3f]" /> Show this notice on the home page</label></div><button
-                    <button
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       type="submit"
+                  <div className="space-y-3 pt-2 border-t border-[#ece5d5]"><h3 className="text-sm font-bold text-[#083b28]">Notice Board</h3><div><label className="block text-xs font-semibold text-stone-700 mb-1">Notice Title</label><input type="text" value={siteSettings.noticeTitle || ''} onChange={(e) => setSiteSettings({ ...siteSettings, noticeTitle: e.target.value })} placeholder="Notice title" className="w-full px-3.5 py-2.5 bg-white border border-[#dfd7c5] rounded-xl text-sm" /></div><div><label className="block text-xs font-semibold text-stone-700 mb-1">Notice Text</label><textarea value={siteSettings.noticeText || ''} onChange={(e) => setSiteSettings({ ...siteSettings, noticeText: e.target.value })} placeholder="Write the notice sellers will see on the home page..." rows={3} className="w-full px-3.5 py-2.5 bg-white border border-[#dfd7c5] rounded-xl text-sm" /></div><label className="flex items-center gap-2 text-sm font-semibold text-stone-700"><input type="checkbox" checked={!!siteSettings.noticeVisible} onChange={(e) => setSiteSettings({ ...siteSettings, noticeVisible: e.target.checked })} className="w-4 h-4 accent-[#0d5c3f]" /> Show this notice on the home page</label></div>
+                  <button
+                    type="submit"
                     disabled={busy}
                     className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md cursor-pointer"
                   >

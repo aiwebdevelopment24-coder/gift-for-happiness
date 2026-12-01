@@ -25,8 +25,8 @@ export default async function handler(req: any, res: any) {
       r = await fetch('https://portal.packzy.com/api/v1/get_balance', {
         method: 'GET',
         headers: {
-          'api-key': apiKey,
-          'secret-key': secretKey,
+          'Api-Key': apiKey,
+          'Secret-Key': secretKey,
           'Content-Type': 'application/json',
         },
         signal: controller.signal,

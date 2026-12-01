@@ -40,11 +40,11 @@ export default async function handler(req: any, res: any) {
     const timer = setTimeout(() => controller.abort(), 25000);
     let r: any;
     try {
-      r = await fetch('https://portal.packzy.com/api/v1/create_consignment', {
+      r = await fetch('https://portal.packzy.com/api/v1/create_order', {
         method: 'POST',
         headers: {
-          'api-key': apiKey,
-          'secret-key': secretKey,
+          'Api-Key': apiKey,
+          'Secret-Key': secretKey,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({

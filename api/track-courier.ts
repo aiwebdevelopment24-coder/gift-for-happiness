@@ -70,8 +70,8 @@ export default async function handler(req: any, res: any) {
         {
           method: 'GET',
           headers: {
-            'api-key': apiKey,
-            'secret-key': secretKey,
+            'Api-Key': apiKey,
+            'Secret-Key': secretKey,
             'Content-Type': 'application/json',
           },
         },

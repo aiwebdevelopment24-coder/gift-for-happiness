@@ -93,17 +93,17 @@ export function ChatPanel({
   };
 
   return (
-    <div className="bg-white rounded-3xl border border-stone-200 shadow-sm overflow-hidden">
-      <div className="px-6 py-4 border-b border-stone-200 flex items-center justify-between gap-3 bg-stone-50/70">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-[#022448] text-white flex items-center justify-center">
+    <div className="bg-white rounded-3xl border border-[#e6dfd0] shadow-sm overflow-hidden">
+      <div className="px-6 py-4 border-b border-[#ece5d5] flex items-center justify-between gap-3 bg-[#faf7f0] islamic-pattern-light">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-[#0d5c3f] text-[#c9a227] flex items-center justify-center shrink-0">
             <MessageCircle className="w-4 h-4" />
           </div>
           <div>
-            <h3 className="text-base font-bold text-[#022448]">
+            <h3 className="text-base font-bold text-[#083b28]">
               {isAdmin ? 'Seller Messages' : 'Chat with Admin'}
             </h3>
-            <p className="text-xs text-stone-500">
+            <p className="text-xs text-stone-700">
               {isAdmin
                 ? 'Select a seller to view messages and reply directly.'
                 : 'Message the Gift For Happiness admin team about products, orders, or payouts.'}
@@ -113,7 +113,7 @@ export function ChatPanel({
         <button
           type="button"
           onClick={onRefresh}
-          className="px-3 py-1.5 rounded-xl bg-white border border-stone-200 hover:bg-stone-50 text-xs font-semibold text-stone-700 flex items-center gap-1.5"
+          className="px-3 py-1.5 rounded-xl bg-white border border-[#dfd7c5] hover:bg-[#f4efe4] text-xs font-semibold text-stone-800 flex items-center gap-1.5"
         >
           <RefreshCw className="w-3.5 h-3.5" /> Refresh
         </button>
@@ -121,9 +121,9 @@ export function ChatPanel({
 
       <div className={`grid ${isAdmin ? 'grid-cols-1 md:grid-cols-3' : 'grid-cols-1'} min-h-[460px]`}>
         {isAdmin && (
-          <div className="border-b md:border-b-0 md:border-r border-stone-200 bg-stone-50/40 p-3 space-y-1.5 max-h-[520px] overflow-y-auto">
+          <div className="border-b md:border-b-0 md:border-r border-[#ece5d5] bg-[#faf7f0]/60 p-3 space-y-1.5 max-h-[520px] overflow-y-auto">
             {sellers.length === 0 ? (
-              <div className="p-6 text-center text-xs text-stone-500">
+              <div className="p-6 text-center text-xs text-stone-600">
                 No seller accounts yet. Sellers will appear here once they sign up.
               </div>
             ) : (
@@ -139,21 +139,21 @@ export function ChatPanel({
                     onClick={() => setSelectedSellerId(seller.id)}
                     className={`w-full text-left p-3 rounded-2xl transition-all border ${
                       selected
-                        ? 'bg-[#022448] text-white border-[#022448] shadow-sm'
-                        : 'bg-white text-stone-800 border-stone-200 hover:border-stone-300'
+                        ? 'bg-[#0d5c3f] text-white border-[#0d5c3f] shadow-sm'
+                        : 'bg-white text-stone-900 border-[#e6dfd0] hover:border-[#c9a227]/70'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-sm truncate">{seller.name}</span>
                       <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          selected ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-lg tabular-nums ${
+                          selected ? 'bg-white/20 text-white' : 'bg-[#f4efe4] text-stone-800'
                         }`}
                       >
                         {count}
                       </span>
                     </div>
-                    <p className={`text-xs truncate mt-0.5 ${selected ? 'text-stone-200' : 'text-stone-500'}`}>
+                    <p className={`text-xs truncate mt-0.5 ${selected ? 'text-white/90' : 'text-stone-600'}`}>
                       {seller.shop_name || seller.email}
                     </p>
                   </button>
@@ -166,11 +166,11 @@ export function ChatPanel({
         <div className={`${isAdmin ? 'md:col-span-2' : ''} flex flex-col justify-between`}>
           <div className="p-5 space-y-3 max-h-[380px] overflow-y-auto flex-1">
             {isAdmin && !activePartner ? (
-              <div className="py-16 text-center text-sm text-stone-500">
+              <div className="py-16 text-center text-sm text-stone-600">
                 Select a seller from the left list to start messaging.
               </div>
             ) : conversationMessages.length === 0 ? (
-              <div className="py-16 text-center text-sm text-stone-500">
+              <div className="py-16 text-center text-sm text-stone-600">
                 No messages yet. Send the first message below.
               </div>
             ) : (
@@ -185,22 +185,22 @@ export function ChatPanel({
                     <div
                       className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm space-y-1.5 ${
                         isMine
-                          ? 'bg-[#022448] text-white rounded-br-sm'
-                          : 'bg-stone-100 text-stone-900 rounded-bl-sm border border-stone-200'
+                          ? 'bg-[#0d5c3f] text-white rounded-br-sm'
+                          : 'bg-[#faf7f0] text-stone-900 rounded-bl-sm border border-[#e6dfd0]'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-4 text-[10px] opacity-75">
+                      <div className={`flex items-center justify-between gap-4 text-[10px] ${isMine ? 'text-white/90' : 'text-stone-600'}`}>
                         <span className="font-bold">
                           {isMine ? 'You' : sender?.name || (isAdmin ? 'Seller' : 'Admin')}
                         </span>
-                        <span>{new Date(msg.created_at).toLocaleString()}</span>
+                        <span className="tabular-nums">{new Date(msg.created_at).toLocaleString()}</span>
                       </div>
                       {(linkedProduct || linkedOrder) && (
                         <div className="flex flex-wrap gap-1.5 pt-0.5">
                           {linkedProduct && (
                             <span
-                              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${
-                                isMine ? 'bg-white/15 text-white' : 'bg-white text-[#022448] border border-stone-200'
+                              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-lg ${
+                                isMine ? 'bg-white/20 text-white' : 'bg-white text-[#0d5c3f] border border-[#e6dfd0]'
                               }`}
                             >
                               <Package className="w-3 h-3" /> {linkedProduct.title}
@@ -208,8 +208,8 @@ export function ChatPanel({
                           )}
                           {linkedOrder && (
                             <span
-                              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${
-                                isMine ? 'bg-white/15 text-white' : 'bg-white text-[#022448] border border-stone-200'
+                              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-lg ${
+                                isMine ? 'bg-white/20 text-white' : 'bg-white text-[#0d5c3f] border border-[#e6dfd0]'
                               }`}
                             >
                               <ShoppingBag className="w-3 h-3" /> {shortOrderCode(linkedOrder.id)}
@@ -225,12 +225,12 @@ export function ChatPanel({
             )}
           </div>
 
-          <form onSubmit={handleSubmit} className="p-4 border-t border-stone-200 bg-stone-50/70 space-y-2.5">
+          <form onSubmit={handleSubmit} className="p-4 border-t border-[#ece5d5] bg-[#faf7f0] space-y-2.5">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <select
                 value={attachedProductId}
                 onChange={(e) => setAttachedProductId(e.target.value)}
-                className="px-3 py-1.5 bg-white border border-stone-200 rounded-xl text-xs text-stone-700"
+                className="px-3 py-1.5 bg-white border border-[#dfd7c5] rounded-xl text-xs text-stone-700"
               >
                 <option value="">Attach product (optional)</option>
                 {products.map((p) => (
@@ -242,7 +242,7 @@ export function ChatPanel({
               <select
                 value={attachedOrderId}
                 onChange={(e) => setAttachedOrderId(e.target.value)}
-                className="px-3 py-1.5 bg-white border border-stone-200 rounded-xl text-xs text-stone-700"
+                className="px-3 py-1.5 bg-white border border-[#dfd7c5] rounded-xl text-xs text-stone-700"
               >
                 <option value="">Attach order (optional)</option>
                 {orders.map((o) => (
@@ -263,12 +263,12 @@ export function ChatPanel({
                     ? 'Select a seller to message...'
                     : 'Write a message...'
                 }
-                className="flex-1 px-4 py-2.5 bg-white border border-stone-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#022448]"
+                className="flex-1 px-4 py-2.5 bg-white border border-[#dfd7c5] rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
               />
               <button
                 type="submit"
                 disabled={sending || !text.trim() || (isAdmin && !activePartner)}
-                className="px-5 py-2.5 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl flex items-center gap-1.5 shadow-sm"
+                className="px-5 py-2.5 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl flex items-center gap-1.5 shadow-sm"
               >
                 <Send className="w-4 h-4" /> Send
               </button>

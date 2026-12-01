@@ -28,6 +28,7 @@ import {
   shortOrderCode,
   shortWithdrawalCode
 } from '../lib/db';
+import { ImageUpload } from './ImageUpload';
 
 const TIMELINE_STAGES: OrderStatus[] = [
   'Order Received',
@@ -60,16 +61,16 @@ export function ProductDetailsModal({
   const profit = Math.max(0, Number(product.mrp) - Number(product.price));
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5 max-h-[90vh] overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-[#e6dfd0] space-y-5 max-h-[90vh] overflow-y-auto">
         <div className="flex justify-between items-start gap-3">
           <div>
-            <span className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-stone-700">
               {product.category} • {product.condition}
             </span>
-            <h3 className="text-xl font-bold text-[#022448] mt-1">{product.title}</h3>
-            <p className="text-xs text-stone-500 mt-0.5">Listed by: {sellerName}</p>
+            <h3 className="text-xl font-bold text-[#083b28] mt-1">{product.title}</h3>
+            <p className="text-xs text-stone-600 mt-0.5">Listed by: {sellerName}</p>
           </div>
-          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-[#f4efe4] text-stone-700">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -78,45 +79,45 @@ export function ProductDetailsModal({
           <img
             src={product.image_url}
             alt={product.title}
-            className="w-full h-64 object-cover rounded-2xl border border-stone-200 bg-stone-100"
+            className="w-full h-64 object-cover rounded-2xl border border-[#e6dfd0] bg-[#faf7f0]"
           />
         )}
 
         <div className="grid grid-cols-3 gap-3 text-center">
-          <div className="p-3 bg-stone-50 rounded-2xl border border-stone-200">
-            <span className="text-[11px] text-stone-500 block">Reseller Price</span>
-            <span className="text-lg font-bold font-mono text-stone-900">৳{product.price}</span>
+          <div className="p-3 bg-[#faf7f0] rounded-2xl border border-[#e6dfd0]">
+            <span className="text-[11px] font-medium text-stone-700 block">Reseller Price</span>
+            <span className="text-lg font-bold font-mono tabular-nums text-stone-900">৳{product.price}</span>
           </div>
-          <div className="p-3 bg-stone-50 rounded-2xl border border-stone-200">
-            <span className="text-[11px] text-stone-500 block">MRP</span>
-            <span className="text-lg font-bold font-mono text-[#022448]">৳{product.mrp}</span>
+          <div className="p-3 bg-[#faf7f0] rounded-2xl border border-[#e6dfd0]">
+            <span className="text-[11px] font-medium text-stone-700 block">MRP</span>
+            <span className="text-lg font-bold font-mono tabular-nums text-[#0d5c3f]">৳{product.mrp}</span>
           </div>
           <div className="p-3 bg-emerald-50 rounded-2xl border border-emerald-200">
-            <span className="text-[11px] text-emerald-700 block">Profit / Unit</span>
-            <span className="text-lg font-bold font-mono text-emerald-800">৳{profit}</span>
+            <span className="text-[11px] font-semibold text-[#0d5c3f] block">Profit / Unit</span>
+            <span className="text-lg font-bold font-mono tabular-nums text-[#083b28]">৳{profit}</span>
           </div>
         </div>
 
         {product.description && (
           <div className="space-y-1">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-stone-500">Description</h4>
-            <p className="text-sm text-stone-700 whitespace-pre-wrap">{product.description}</p>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">Description</h4>
+            <p className="text-sm text-stone-800 whitespace-pre-wrap leading-relaxed">{product.description}</p>
           </div>
         )}
 
         {product.caption && (
-          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-2">
+          <div className="p-4 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0] space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-[#022448]">Bengali Selling Caption</span>
+              <span className="text-xs font-bold text-[#0d5c3f]">Bengali Selling Caption</span>
               <button
                 type="button"
                 onClick={() => onCopyCaption(product.caption)}
-                className="px-3 py-1 rounded-lg bg-white border border-stone-200 hover:bg-stone-100 text-xs font-semibold text-stone-700 flex items-center gap-1"
+                className="px-3 py-1 rounded-lg bg-white border border-[#dfd7c5] hover:bg-[#f4efe4] text-xs font-semibold text-stone-700 flex items-center gap-1"
               >
                 <Copy className="w-3.5 h-3.5" /> Copy
               </button>
             </div>
-            <p className="text-sm text-stone-800 whitespace-pre-wrap">{product.caption}</p>
+            <p className="text-sm text-stone-800 whitespace-pre-wrap leading-relaxed">{product.caption}</p>
           </div>
         )}
 
@@ -124,7 +125,7 @@ export function ProductDetailsModal({
           <button
             type="button"
             onClick={() => onMessageAboutProduct(product)}
-            className="px-4 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-semibold flex items-center gap-1.5"
+            className="px-4 py-2.5 rounded-xl bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-800 text-xs font-semibold flex items-center gap-1.5"
           >
             <MessageCircle className="w-4 h-4" /> Message {isAdmin ? 'Seller' : 'Admin'}
           </button>
@@ -132,7 +133,7 @@ export function ProductDetailsModal({
             <button
               type="button"
               onClick={() => onOrderProduct(product)}
-              className="px-5 py-2.5 rounded-xl bg-[#022448] hover:bg-[#021c38] text-white text-xs font-semibold"
+              className="px-5 py-2.5 rounded-xl bg-[#0d5c3f] hover:bg-[#09442e] text-white text-xs font-semibold shadow-sm"
             >
               Create Manual Order
             </button>
@@ -165,62 +166,62 @@ export function OrderInspectionModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5 max-h-[90vh] overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-[#e6dfd0] space-y-5 max-h-[90vh] overflow-y-auto">
         <div className="flex justify-between items-start gap-3">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-xl font-bold text-[#022448]">{shortOrderCode(order.id)}</h3>
-              <span className={`px-3 py-1 rounded-full text-xs font-semibold ${getOrderStatusBadgeClass(order.status)}`}>
+              <h3 className="text-xl font-bold text-[#0d5c3f] font-mono">{shortOrderCode(order.id)}</h3>
+              <span className={`px-3 py-1 rounded-lg text-xs font-semibold ${getOrderStatusBadgeClass(order.status)}`}>
                 {order.status}
               </span>
             </div>
-            <p className="text-xs text-stone-500 mt-1">
+            <p className="text-xs text-stone-600 mt-1">
               Created {new Date(order.created_at).toLocaleString()} • Assigned Seller: {sellerName}
             </p>
           </div>
-          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-[#f4efe4] text-stone-700">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-1 text-xs">
-            <span className="font-bold text-stone-500 uppercase tracking-wider text-[10px]">Customer</span>
+          <div className="p-4 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0] space-y-1 text-xs">
+            <span className="font-bold text-stone-700 uppercase tracking-wider text-[10px]">Customer</span>
             <p className="font-bold text-sm text-stone-900">{order.customerName}</p>
-            {order.customerPhone && <p className="font-mono text-stone-700">{order.customerPhone}</p>}
-            <p className="text-stone-600">{order.customerAddress || order.address}</p>
-            {order.giftNote && <p className="text-amber-800 pt-1 font-medium">Note: {order.giftNote}</p>}
+            {order.customerPhone && <p className="font-mono text-stone-800">{order.customerPhone}</p>}
+            <p className="text-stone-700">{order.customerAddress || order.address}</p>
+            {order.giftNote && <p className="text-[#083b28] pt-1 font-semibold">Note: {order.giftNote}</p>}
           </div>
 
-          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-1 text-xs">
-            <span className="font-bold text-stone-500 uppercase tracking-wider text-[10px]">Courier & Totals</span>
-            <p className="font-bold text-sm text-[#022448] flex items-center gap-1.5">
+          <div className="p-4 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0] space-y-1 text-xs">
+            <span className="font-bold text-stone-700 uppercase tracking-wider text-[10px]">Courier & Totals</span>
+            <p className="font-bold text-sm text-[#0d5c3f] flex items-center gap-1.5">
               <Truck className="w-4 h-4" /> {order.courier} {order.tracking_id ? `(${order.tracking_id})` : ''}
             </p>
-            <p className="font-mono text-stone-700">Subtotal: ৳{order.subtotal} + Delivery: ৳{order.delivery_charge}</p>
-            {order.advancePaid > 0 && <p className="font-mono text-stone-700">Advance Paid: -৳{order.advancePaid}</p>}
-            <p className="font-mono font-bold text-stone-900">Total / COD: ৳{computedTotal}</p>
-            <p className="font-mono font-bold text-emerald-700">Seller Profit: ৳{profit}</p>
+            <p className="font-mono tabular-nums text-stone-800">Subtotal: ৳{order.subtotal} + Delivery: ৳{order.delivery_charge}</p>
+            {order.advancePaid > 0 && <p className="font-mono tabular-nums text-stone-800">Advance Paid: -৳{order.advancePaid}</p>}
+            <p className="font-mono tabular-nums font-bold text-stone-900">Total / COD: ৳{computedTotal}</p>
+            <p className="font-mono tabular-nums font-bold text-[#0d5c3f]">Seller Profit: ৳{profit}</p>
           </div>
         </div>
 
         <div className="space-y-2">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-stone-500">Order Items</h4>
-          <div className="divide-y divide-stone-200 border border-stone-200 rounded-2xl overflow-hidden">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">Order Items</h4>
+          <div className="divide-y divide-[#ece5d5] border border-[#e6dfd0] rounded-2xl overflow-hidden">
             {order.items.length === 0 ? (
-              <div className="p-4 text-xs text-stone-500">No item rows linked.</div>
+              <div className="p-4 text-xs text-stone-600">No item rows linked.</div>
             ) : (
               order.items.map((item) => {
                 const prod = products.find((p) => p.id === item.product_id);
                 return (
                   <div key={item.id} className="p-3.5 flex items-center justify-between gap-3 text-sm bg-white">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <Package className="w-4 h-4 text-stone-400 shrink-0" />
+                      <Package className="w-4 h-4 text-[#c9a227] shrink-0" />
                       <span className="font-semibold text-stone-900 truncate">
                         {prod?.title || 'Product'} × {item.qty}
                       </span>
                     </div>
-                    <span className="font-mono font-bold text-stone-800 shrink-0">৳{item.price * item.qty}</span>
+                    <span className="font-mono tabular-nums font-bold text-stone-900 shrink-0">৳{item.price * item.qty}</span>
                   </div>
                 );
               })
@@ -229,10 +230,10 @@ export function OrderInspectionModal({
         </div>
 
         <div className="space-y-2">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-stone-500">Fulfillment Timeline</h4>
+          <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">Fulfillment Timeline</h4>
           {isTerminalNegative ? (
-            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
-              <AlertCircle className="w-4 h-4" /> This order is marked as {order.status}.
+            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-700" /> This order is marked as {order.status}.
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -243,11 +244,11 @@ export function OrderInspectionModal({
                     key={stage}
                     className={`p-2.5 rounded-xl border text-xs flex items-center gap-2 ${
                       done
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900 font-semibold'
-                        : 'bg-stone-50 border-stone-200 text-stone-400'
+                        ? 'bg-emerald-50 border-emerald-200 text-[#083b28] font-semibold'
+                        : 'bg-[#faf7f0] border-[#e6dfd0] text-stone-600'
                     }`}
                   >
-                    {done ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <Clock className="w-3.5 h-3.5 shrink-0" />}
+                    {done ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#0d5c3f]" /> : <Clock className="w-3.5 h-3.5 shrink-0 text-stone-500" />}
                     <span className="truncate">{stage}</span>
                   </div>
                 );
@@ -260,14 +261,14 @@ export function OrderInspectionModal({
           <button
             type="button"
             onClick={() => onMessageOrder(order)}
-            className="px-4 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-semibold flex items-center gap-1.5"
+            className="px-4 py-2 rounded-xl bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-800 text-xs font-semibold flex items-center gap-1.5"
           >
             <MessageCircle className="w-3.5 h-3.5" /> Message about Order
           </button>
           <button
             type="button"
             onClick={() => onSyncTracking(order)}
-            className="px-4 py-2 rounded-xl bg-[#022448] hover:bg-[#021c38] text-white text-xs font-semibold flex items-center gap-1.5"
+            className="px-4 py-2 rounded-xl bg-[#0d5c3f] hover:bg-[#09442e] text-white text-xs font-semibold flex items-center gap-1.5"
           >
             <RefreshCw className="w-3.5 h-3.5" /> Sync Courier Status
           </button>
@@ -282,6 +283,8 @@ export function ProductEditorModal({
   initial,
   categories,
   sellers,
+  cloudinaryCloudName,
+  cloudinaryUploadPreset,
   busy,
   onClose,
   onSave
@@ -290,6 +293,8 @@ export function ProductEditorModal({
   initial?: Product | null;
   categories: string[];
   sellers: Profile[];
+  cloudinaryCloudName: string;
+  cloudinaryUploadPreset: string;
   busy: boolean;
   onClose: () => void;
   onSave: (data: {
@@ -338,12 +343,12 @@ export function ProductEditorModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5 max-h-[90vh] overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-[#e6dfd0] space-y-5 max-h-[90vh] overflow-y-auto">
         <div className="flex justify-between items-center">
-          <h3 className="text-xl font-bold text-[#022448]">
+          <h3 className="text-xl font-bold text-[#083b28]">
             {mode === 'add' ? 'Add New Product' : 'Edit Product'}
           </h3>
-          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-[#f4efe4] text-stone-700">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -356,7 +361,7 @@ export function ProductEditorModal({
               required
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-semibold"
+              className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
             />
           </div>
 
@@ -366,7 +371,7 @@ export function ProductEditorModal({
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               >
                 {categories.map((cat) => (
                   <option key={cat} value={cat}>{cat}</option>
@@ -378,7 +383,7 @@ export function ProductEditorModal({
               <select
                 value={status}
                 onChange={(e) => setStatus(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               >
                 <option value="In Stock">In Stock</option>
                 <option value="Low Stock">Low Stock</option>
@@ -397,7 +402,7 @@ export function ProductEditorModal({
                 required
                 value={price}
                 onChange={(e) => setPrice(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
               />
             </div>
             <div>
@@ -408,12 +413,12 @@ export function ProductEditorModal({
                 required
                 value={mrp}
                 onChange={(e) => setMrp(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-emerald-700 mb-1">Profit (৳)</label>
-              <div className="px-3 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-sm font-mono font-bold text-emerald-800">
+              <label className="block text-xs font-semibold text-[#0d5c3f] mb-1">Profit (৳)</label>
+              <div className="px-3 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-sm font-mono tabular-nums font-bold text-[#083b28]">
                 ৳{profitPreview}
               </div>
             </div>
@@ -425,7 +430,7 @@ export function ProductEditorModal({
               <select
                 value={condition}
                 onChange={(e) => setCondition(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               >
                 <option value="Handmade">Handmade</option>
                 <option value="New">New</option>
@@ -437,7 +442,7 @@ export function ProductEditorModal({
               <select
                 value={sellerId}
                 onChange={(e) => setSellerId(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               >
                 <option value="">Admin / Catalog Item</option>
                 {sellers.map((s) => (
@@ -447,16 +452,15 @@ export function ProductEditorModal({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-stone-700 mb-1">Image URL</label>
-            <input
-              type="text"
-              placeholder="https://..."
-              value={imageUrl}
-              onChange={(e) => setImageUrl(e.target.value)}
-              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
-            />
-          </div>
+          <ImageUpload
+            label="Product Photo"
+            value={imageUrl}
+            onChange={setImageUrl}
+            cloudName={cloudinaryCloudName}
+            uploadPreset={cloudinaryUploadPreset}
+            disabled={busy}
+            previewHeightClass="h-44"
+          />
 
           <div>
             <label className="block text-xs font-semibold text-stone-700 mb-1">Description</label>
@@ -464,7 +468,7 @@ export function ProductEditorModal({
               rows={2}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
             />
           </div>
 
@@ -474,14 +478,14 @@ export function ProductEditorModal({
               rows={2}
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
-              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
             />
           </div>
 
           <button
             type="submit"
             disabled={busy}
-            className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+            className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
           >
             {busy ? 'Saving...' : mode === 'add' ? 'Save Product to Supabase' : 'Update Product'}
           </button>
@@ -537,10 +541,10 @@ export function EditOrderModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5 max-h-[90vh] overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-[#e6dfd0] space-y-5 max-h-[90vh] overflow-y-auto">
         <div className="flex justify-between items-center">
-          <h3 className="text-xl font-bold text-[#022448]">Edit Order {shortOrderCode(order.id)}</h3>
-          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+          <h3 className="text-xl font-bold text-[#083b28]">Edit Order {shortOrderCode(order.id)}</h3>
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-[#f4efe4] text-stone-700">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -554,7 +558,7 @@ export function EditOrderModal({
                 required
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               />
             </div>
             <div>
@@ -563,7 +567,7 @@ export function EditOrderModal({
                 type="text"
                 value={customerPhone}
                 onChange={(e) => setCustomerPhone(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
               />
             </div>
           </div>
@@ -575,7 +579,7 @@ export function EditOrderModal({
               required
               value={customerAddress}
               onChange={(e) => setCustomerAddress(e.target.value)}
-              className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
             />
           </div>
 
@@ -587,7 +591,7 @@ export function EditOrderModal({
                 min={0}
                 value={subtotal}
                 onChange={(e) => setSubtotal(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
               />
             </div>
             <div>
@@ -597,7 +601,7 @@ export function EditOrderModal({
                 min={0}
                 value={deliveryCharge}
                 onChange={(e) => setDeliveryCharge(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
               />
             </div>
             <div>
@@ -607,14 +611,14 @@ export function EditOrderModal({
                 min={0}
                 value={advancePaid}
                 onChange={(e) => setAdvancePaid(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
               />
             </div>
           </div>
 
-          <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 flex justify-between items-center text-xs font-mono">
+          <div className="p-3 rounded-xl bg-[#faf7f0] border border-[#e6dfd0] flex justify-between items-center text-xs font-mono tabular-nums">
             <span className="text-stone-600">Computed Total / COD:</span>
-            <span className="font-bold text-base text-[#022448]">৳{liveTotal}</span>
+            <span className="font-bold text-base text-[#0d5c3f]">৳{liveTotal}</span>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -623,7 +627,7 @@ export function EditOrderModal({
               <select
                 value={courier}
                 onChange={(e) => setCourier(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               >
                 {couriers.map((c) => (
                   <option key={c.id} value={c.name}>{c.name}</option>
@@ -639,7 +643,7 @@ export function EditOrderModal({
                 type="text"
                 value={trackingId}
                 onChange={(e) => setTrackingId(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
               />
             </div>
           </div>
@@ -649,7 +653,7 @@ export function EditOrderModal({
             <select
               value={status}
               onChange={(e) => setStatus(e.target.value as OrderStatus)}
-              className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-semibold"
+              className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-semibold"
             >
               {ORDER_STATUSES.map((st) => (
                 <option key={st} value={st}>{st}</option>
@@ -663,14 +667,14 @@ export function EditOrderModal({
               type="text"
               value={giftNote}
               onChange={(e) => setGiftNote(e.target.value)}
-              className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+              className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
             />
           </div>
 
           <button
             type="submit"
             disabled={busy}
-            className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+            className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
           >
             {busy ? 'Saving...' : 'Save Order Changes'}
           </button>
@@ -752,16 +756,16 @@ export function AdminCreateOrderModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5 max-h-[90vh] overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-[#e6dfd0] space-y-5 max-h-[90vh] overflow-y-auto">
         <div className="flex justify-between items-center">
-          <h3 className="text-xl font-bold text-[#022448]">Create Order (Admin)</h3>
-          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+          <h3 className="text-xl font-bold text-[#083b28]">Create Order (Admin)</h3>
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-[#f4efe4] text-stone-700">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {products.length === 0 ? (
-          <p className="text-sm text-stone-500 py-6 text-center">
+          <p className="text-sm text-stone-600 py-6 text-center">
             Add at least one product first before creating an order.
           </p>
         ) : (
@@ -772,7 +776,7 @@ export function AdminCreateOrderModal({
                 <select
                   value={sellerId}
                   onChange={(e) => setSellerId(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                 >
                   <option value="">Unassigned (Admin)</option>
                   {sellers.map((s) => (
@@ -790,7 +794,7 @@ export function AdminCreateOrderModal({
                     const p = products.find((item) => item.id === nextId);
                     if (p) setSellingPrice(String(p.mrp));
                   }}
-                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                 >
                   {products.map((p) => (
                     <option key={p.id} value={p.id}>{p.title} (MRP ৳{p.mrp})</option>
@@ -807,7 +811,7 @@ export function AdminCreateOrderModal({
                   required
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                 />
               </div>
               <div>
@@ -817,7 +821,7 @@ export function AdminCreateOrderModal({
                   required
                   value={customerPhone}
                   onChange={(e) => setCustomerPhone(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
                 />
               </div>
             </div>
@@ -829,7 +833,7 @@ export function AdminCreateOrderModal({
                 required
                 value={customerAddress}
                 onChange={(e) => setCustomerAddress(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               />
             </div>
 
@@ -842,7 +846,7 @@ export function AdminCreateOrderModal({
                   required
                   value={sellingPrice}
                   onChange={(e) => setSellingPrice(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
                 />
               </div>
               <div>
@@ -853,7 +857,7 @@ export function AdminCreateOrderModal({
                   required
                   value={qty}
                   onChange={(e) => setQty(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
                 />
               </div>
               <div>
@@ -863,7 +867,7 @@ export function AdminCreateOrderModal({
                   min={0}
                   value={advancePaid}
                   onChange={(e) => setAdvancePaid(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
                 />
               </div>
             </div>
@@ -874,7 +878,7 @@ export function AdminCreateOrderModal({
                 <select
                   value={zone}
                   onChange={(e) => setZone(e.target.value as 'inside' | 'outside')}
-                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                 >
                   <option value="inside">Inside Dhaka (৳{siteContent.insideDhakaCost})</option>
                   <option value="outside">Outside Dhaka (৳{siteContent.outsideDhakaCost})</option>
@@ -890,7 +894,7 @@ export function AdminCreateOrderModal({
                     const c = couriers.find((item) => item.name === next);
                     if (c) setTrackingId(`${c.prefix}${Math.floor(100000 + Math.random() * 900000)}`);
                   }}
-                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                 >
                   {couriers.map((c) => (
                     <option key={c.id} value={c.name}>{c.name}</option>
@@ -903,7 +907,7 @@ export function AdminCreateOrderModal({
                   type="text"
                   value={trackingId}
                   onChange={(e) => setTrackingId(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
                 />
               </div>
             </div>
@@ -914,19 +918,19 @@ export function AdminCreateOrderModal({
                 type="text"
                 value={giftNote}
                 onChange={(e) => setGiftNote(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               />
             </div>
 
-            <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 flex justify-between items-center text-xs font-mono">
+            <div className="p-3 rounded-xl bg-[#faf7f0] border border-[#e6dfd0] flex justify-between items-center text-xs font-mono tabular-nums">
               <span className="text-stone-600">Total / COD:</span>
-              <span className="font-bold text-base text-[#022448]">৳{liveTotal}</span>
+              <span className="font-bold text-base text-[#0d5c3f]">৳{liveTotal}</span>
             </div>
 
             <button
               type="submit"
               disabled={busy}
-              className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+              className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
             >
               {busy ? 'Creating...' : 'Create Order'}
             </button>
@@ -974,18 +978,18 @@ export function EditProfileModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5">
+      <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl border border-[#e6dfd0] space-y-5">
         <div className="flex justify-between items-center">
-          <h3 className="text-xl font-bold text-[#022448]">Edit User Profile</h3>
-          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+          <h3 className="text-xl font-bold text-[#083b28]">Edit User Profile</h3>
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-[#f4efe4] text-stone-700">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="p-3 bg-stone-50 rounded-xl border border-stone-200 text-xs text-stone-600 flex justify-between">
-            <span>Email: <strong>{profile.email}</strong></span>
-            <span className="uppercase font-bold text-[#022448]">{profile.role}</span>
+          <div className="p-3 bg-[#faf7f0] rounded-xl border border-[#e6dfd0] text-xs text-stone-700 flex justify-between">
+            <span>Email: <strong className="text-stone-900">{profile.email}</strong></span>
+            <span className="uppercase font-bold text-[#0d5c3f]">{profile.role}</span>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -996,7 +1000,7 @@ export function EditProfileModal({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               />
             </div>
             <div>
@@ -1005,7 +1009,7 @@ export function EditProfileModal({
                 type="text"
                 value={shopName}
                 onChange={(e) => setShopName(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               />
             </div>
           </div>
@@ -1017,7 +1021,7 @@ export function EditProfileModal({
                 type="text"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
               />
             </div>
             <div>
@@ -1026,7 +1030,7 @@ export function EditProfileModal({
                 type="text"
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               />
             </div>
           </div>
@@ -1037,7 +1041,7 @@ export function EditProfileModal({
               <select
                 value={payoutMethod}
                 onChange={(e) => setPayoutMethod(e.target.value as 'bKash' | 'Bkash' | 'Nagad')}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               >
                 <option value="bKash">bKash</option>
                 <option value="Nagad">Nagad</option>
@@ -1049,7 +1053,7 @@ export function EditProfileModal({
                 type="text"
                 value={payoutNumber}
                 onChange={(e) => setPayoutNumber(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
               />
             </div>
           </div>
@@ -1060,7 +1064,7 @@ export function EditProfileModal({
               <select
                 value={status}
                 onChange={(e) => setStatus(e.target.value as Profile['status'])}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-semibold"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-semibold"
               >
                 <option value="pending">Pending</option>
                 <option value="approved">Approved</option>
@@ -1072,7 +1076,7 @@ export function EditProfileModal({
           <button
             type="submit"
             disabled={busy}
-            className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+            className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
           >
             {busy ? 'Saving...' : 'Save Profile'}
           </button>
@@ -1105,13 +1109,13 @@ export function AdjustWalletModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5">
+      <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-[#e6dfd0] space-y-5">
         <div className="flex justify-between items-center">
           <div>
-            <h3 className="text-lg font-bold text-[#022448]">Adjust Seller Wallet</h3>
-            <p className="text-xs text-stone-500">{profile.name} ({profile.shop_name || profile.email})</p>
+            <h3 className="text-lg font-bold text-[#083b28]">Adjust Seller Wallet</h3>
+            <p className="text-xs text-stone-600">{profile.name} ({profile.shop_name || profile.email})</p>
           </div>
-          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-[#f4efe4] text-stone-700">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -1125,7 +1129,7 @@ export function AdjustWalletModal({
               required
               value={available}
               onChange={(e) => setAvailable(e.target.value)}
-              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono font-bold"
+              className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums font-bold"
             />
           </div>
           <div>
@@ -1136,13 +1140,13 @@ export function AdjustWalletModal({
               required
               value={pending}
               onChange={(e) => setPending(e.target.value)}
-              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono font-bold"
+              className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums font-bold"
             />
           </div>
           <button
             type="submit"
             disabled={busy}
-            className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+            className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
           >
             {busy ? 'Saving...' : 'Update Wallet in Supabase'}
           </button>
@@ -1185,13 +1189,13 @@ export function EditWithdrawalModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-stone-200 space-y-5">
+      <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-[#e6dfd0] space-y-5">
         <div className="flex justify-between items-center">
           <div>
-            <h3 className="text-lg font-bold text-[#022448]">Edit Payout {shortWithdrawalCode(withdrawal.id)}</h3>
-            <p className="text-xs text-stone-500">{sellerName}</p>
+            <h3 className="text-lg font-bold text-[#083b28]">Edit Payout {shortWithdrawalCode(withdrawal.id)}</h3>
+            <p className="text-xs text-stone-600">{sellerName}</p>
           </div>
-          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-stone-100 text-stone-500">
+          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-[#f4efe4] text-stone-700">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -1203,7 +1207,7 @@ export function EditWithdrawalModal({
               <select
                 value={method}
                 onChange={(e) => setMethod(e.target.value as 'bKash' | 'Bkash' | 'Nagad')}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               >
                 <option value="bKash">bKash</option>
                 <option value="Nagad">Nagad</option>
@@ -1217,7 +1221,7 @@ export function EditWithdrawalModal({
                 required
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
-                className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
               />
             </div>
           </div>
@@ -1229,7 +1233,7 @@ export function EditWithdrawalModal({
               required
               value={number}
               onChange={(e) => setNumber(e.target.value)}
-              className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+              className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
             />
           </div>
 
@@ -1238,7 +1242,7 @@ export function EditWithdrawalModal({
             <select
               value={status}
               onChange={(e) => setStatus(e.target.value as WithdrawalRequest['status'])}
-              className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-semibold"
+              className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-semibold"
             >
               <option value="Pending">Pending</option>
               <option value="Approved">Approved</option>
@@ -1249,7 +1253,7 @@ export function EditWithdrawalModal({
           <button
             type="submit"
             disabled={busy}
-            className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+            className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
           >
             {busy ? 'Saving...' : 'Save Payout Changes'}
           </button>

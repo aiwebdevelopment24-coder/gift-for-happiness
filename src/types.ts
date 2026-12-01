@@ -120,6 +120,9 @@ export interface SiteSettings {
   tagline: string;
   logoUrl: string;
   supportPhone: string;
+  cloudinaryCloudName: string;
+  cloudinaryUploadPreset: string;
+  heroBannerUrl: string;
 }
 
 export interface SiteContent {
@@ -148,7 +151,10 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   siteName: 'Gift For Happiness',
   tagline: 'Miniature Bookshelves & Custom Gifts',
   logoUrl: '',
-  supportPhone: ''
+  supportPhone: '',
+  cloudinaryCloudName: '',
+  cloudinaryUploadPreset: '',
+  heroBannerUrl: ''
 };
 
 export const DEFAULT_SITE_CONTENT: SiteContent = {

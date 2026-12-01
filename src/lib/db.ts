@@ -374,6 +374,16 @@ export async function setWalletRow(
   return { user_id: userId, available_balance: safeAvail, pending_profit: safePending };
 }
 
+export async function fetchProfileById(client: SupabaseClient, userId: string): Promise<Profile | null> {
+  const { data: rows, error } = await client
+    .from('profiles')
+    .select('*')
+    .eq('id', userId);
+  if (error) throw error;
+  if (!rows || rows.length === 0) return null;
+  return normalizeProfile(rows[0]);
+}
+
 export async function ensureProfileAndWallet(
   client: SupabaseClient,
   authUser: { id: string; email?: string | null; user_metadata?: Record<string, any> },
@@ -495,11 +505,15 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
   }
 
   const rawLogo = map.get('logo') ?? '';
+  const rawHeroBanner = map.get('hero_banner_url') ?? '';
   const siteSettings: SiteSettings = {
     siteName: map.get('site_name') || DEFAULT_SITE_SETTINGS.siteName,
     tagline: map.get('tagline') || DEFAULT_SITE_SETTINGS.tagline,
     logoUrl: isSafeUrl(rawLogo) ? rawLogo : '',
-    supportPhone: map.get('support_phone') || siteContent.supportPhone || ''
+    supportPhone: map.get('support_phone') || siteContent.supportPhone || '',
+    cloudinaryCloudName: (map.get('cloudinary_cloud_name') ?? '').trim(),
+    cloudinaryUploadPreset: (map.get('cloudinary_upload_preset') ?? '').trim(),
+    heroBannerUrl: isSafeUrl(rawHeroBanner) ? rawHeroBanner.trim() : ''
   };
 
   return { siteSettings, siteContent, couriers };

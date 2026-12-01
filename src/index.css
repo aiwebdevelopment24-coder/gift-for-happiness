@@ -1,1 +1,48 @@
 @import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #faf7f0;
+    color: #1c1917;
+  }
+
+  input,
+  textarea,
+  select {
+    color: #1c1917;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: #57534e;
+    opacity: 1;
+  }
+}
+
+.font-arabic {
+  font-family: 'Amiri', 'Traditional Arabic', Georgia, serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle static 8-point Islamic geometric star tile — zero animations */
+.islamic-pattern-light {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23c9a227' stroke-width='0.7' stroke-opacity='0.18'%3E%3Cpolygon points='32,6 37.5,20.5 52,15 46.5,29.5 61,35 46.5,40.5 52,55 37.5,49.5 32,64 26.5,49.5 12,55 17.5,40.5 3,35 17.5,29.5 12,15 26.5,20.5'/%3E%3Ccircle cx='32' cy='35' r='5'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 64px 64px;
+}
+
+.islamic-pattern-dark {
+  background-color: #0d5c3f;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='72' viewBox='0 0 72 72'%3E%3Cg fill='none' stroke='%23c9a227' stroke-width='0.8' stroke-opacity='0.18'%3E%3Cpolygon points='36,6 42.5,22 58.5,15.5 52,31.5 68,38 52,44.5 58.5,60.5 42.5,54 36,70 29.5,54 13.5,60.5 20,44.5 4,38 20,31.5 13.5,15.5 29.5,22'/%3E%3Ccircle cx='36' cy='38' r='6'/%3E%3C/g%3E%3C/svg%3E"),
+    linear-gradient(135deg, #083b28 0%, #0d5c3f 55%, #0a4b33 100%);
+  background-size: 72px 72px, 100% 100%;
+}
+
+.gold-hairline {
+  height: 1px;
+  background: linear-gradient(90deg, transparent 0%, rgba(201, 162, 39, 0.65) 50%, transparent 100%);
+}

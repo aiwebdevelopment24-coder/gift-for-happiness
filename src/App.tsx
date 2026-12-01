@@ -3,18 +3,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Check,
-  CheckCircle2,
+  BookOpen,
+  ClipboardList,
   Clock,
   Copy,
   Edit3,
   Eye,
   EyeOff,
-  Layers,
   LogOut,
+  Menu,
   MessageCircle,
   Package,
   Plus,
@@ -23,12 +23,13 @@ import {
   Settings,
   ShieldCheck,
   ShoppingBag,
-  Sparkles,
   Store,
   Trash2,
   Truck,
   User,
-  Wallet
+  Users,
+  Wallet,
+  X
 } from 'lucide-react';
 import { initSupabase, getSupabaseClient } from './lib/supabase';
 import {
@@ -43,7 +44,9 @@ import {
   deleteOrderInDb,
   deleteProductInDb,
   ensureProfileAndWallet,
+  ensureWalletRow,
   fetchAllAppData,
+  fetchProfileById,
   fetchSitePublicConfig,
   generateUuid,
   getOrderProfitOwnerId,
@@ -61,9 +64,11 @@ import {
   updateWithdrawalInDb,
   upsertSiteSetting
 } from './lib/db';
-import { generateBengaliCaptions } from './lib/captions';
 import { AuthScreen } from './components/AuthScreen';
 import { ChatPanel } from './components/ChatPanel';
+import { DailySection } from './components/DailySection';
+import { HeroSection } from './components/HeroSection';
+import { ImageUpload } from './components/ImageUpload';
 import {
   AdjustWalletModal,
   AdminCreateOrderModal,
@@ -92,7 +97,7 @@ import {
   type WithdrawalRequest
 } from './types';
 
-type SellerTab = 'catalog' | 'sell-item' | 'order-entry' | 'orders' | 'wallet' | 'messages' | 'profile';
+type SellerTab = 'catalog' | 'order-entry' | 'orders' | 'wallet' | 'messages' | 'profile';
 type AdminTab =
   | 'catalog'
   | 'couriers'
@@ -104,6 +109,18 @@ type AdminTab =
   | 'messages'
   | 'content'
   | 'settings';
+
+function mapSignInAuthError(rawMessage: string | undefined | null): string {
+  const msg = String(rawMessage || '').trim();
+  const lower = msg.toLowerCase();
+  if (lower.includes('email not confirmed')) {
+    return 'Your email is not confirmed yet. Please check your inbox for the confirmation link, or ask the admin to confirm your account.';
+  }
+  if (lower.includes('invalid login credentials')) {
+    return 'Incorrect email or password. Please check your details and try again.';
+  }
+  return msg || 'Sign in failed. Please check your email and password.';
+}
 
 type CourierFieldSpec =
   | { mode: 'manual'; note: string }
@@ -184,6 +201,8 @@ export default function App() {
   // Navigation
   const [sellerTab, setSellerTab] = useState<SellerTab>('catalog');
   const [adminTab, setAdminTab] = useState<AdminTab>('catalog');
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const authFlowBusyRef = useRef(false);
 
   // Chat context
   const [chatPartnerId, setChatPartnerId] = useState<string | null>(null);
@@ -194,20 +213,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
 
-  // Seller: Sell an item form
-  const [sellTitle, setSellTitle] = useState('');
-  const [sellCategory, setSellCategory] = useState(DEFAULT_SITE_CONTENT.categories[0]);
-  const [sellCondition, setSellCondition] = useState('Handmade');
-  const [sellResellerPrice, setSellResellerPrice] = useState('');
-  const [sellMrp, setSellMrp] = useState('');
-  const [sellStockStatus, setSellStockStatus] = useState('In Stock');
-  const [sellImageUrl, setSellImageUrl] = useState('');
-  const [sellDetails, setSellDetails] = useState('');
-  const [sellCaption, setSellCaption] = useState('');
-  const [captionOptions, setCaptionOptions] = useState<string[]>([]);
-  const [generatingCaptions, setGeneratingCaptions] = useState(false);
-
-  // Seller: Manual Order form
+  // Seller: Manual Order form (essential fields only)
   const [orderProductId, setOrderProductId] = useState('');
   const [orderSellingPrice, setOrderSellingPrice] = useState('');
   const [orderQty, setOrderQty] = useState('1');
@@ -218,7 +224,6 @@ export default function App() {
   const [orderCourierName, setOrderCourierName] = useState(DEFAULT_COURIERS[0].name);
   const [orderTrackingId, setOrderTrackingId] = useState(`SF-${Math.floor(100000 + Math.random() * 900000)}`);
   const [orderAdvancePaid, setOrderAdvancePaid] = useState('0');
-  const [orderGiftNote, setOrderGiftNote] = useState('');
 
   // Seller: Wallet Withdrawal form
   const [wdrMethod, setWdrMethod] = useState<'bKash' | 'Nagad'>('bKash');
@@ -390,30 +395,70 @@ export default function App() {
           console.error('Failed to load site_settings:', err);
         }
 
+        const resolveAndApplySessionProfile = async (
+          authUser: { id: string; email?: string | null; user_metadata?: Record<string, any> },
+          showStatusError: boolean
+        ) => {
+          const emailLower = String(authUser.email || '').trim().toLowerCase();
+          if (emailLower === ADMIN_EMAIL.toLowerCase()) {
+            const adminProfile = await ensureProfileAndWallet(client, authUser);
+            if (!mounted) return;
+            setCurrentUser(adminProfile);
+            syncProfileForm(adminProfile);
+            await refreshAllData(adminProfile.id);
+            return;
+          }
+
+          // Always fetch seller profile fresh from Supabase
+          const freshProfile = await fetchProfileById(client, authUser.id);
+          if (!mounted) return;
+          if (!freshProfile) {
+            await client.auth.signOut();
+            setCurrentUser(null);
+            if (showStatusError) {
+              setAuthError('We could not find your seller profile. Please sign up again or contact the admin.');
+            }
+            return;
+          }
+          if (freshProfile.status === 'pending') {
+            await client.auth.signOut();
+            setCurrentUser(null);
+            if (showStatusError) {
+              setAuthError('Your account is awaiting admin approval. Please wait for the admin to approve it.');
+            }
+            return;
+          }
+          if (freshProfile.status === 'rejected') {
+            await client.auth.signOut();
+            setCurrentUser(null);
+            if (showStatusError) {
+              setAuthError('Your seller application was not approved. Please contact the admin.');
+            }
+            return;
+          }
+
+          await ensureWalletRow(client, freshProfile.id);
+          if (!mounted) return;
+          setCurrentUser(freshProfile);
+          syncProfileForm(freshProfile);
+          await refreshAllData(freshProfile.id);
+        };
+
         const { data: sessionData } = await client.auth.getSession();
         if (sessionData?.session?.user && mounted) {
-          const profile = await ensureProfileAndWallet(client, sessionData.session.user);
-          if (mounted) {
-            setCurrentUser(profile);
-            syncProfileForm(profile);
-            await refreshAllData(profile.id);
-          }
+          await resolveAndApplySessionProfile(sessionData.session.user, true);
         }
 
         const { data: authListener } = client.auth.onAuthStateChange(async (event, session) => {
           if (!mounted) return;
+          if (authFlowBusyRef.current) return;
           if (event === 'SIGNED_OUT' || !session?.user) {
             setCurrentUser(null);
             return;
           }
           if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
             try {
-              const profile = await ensureProfileAndWallet(client, session.user);
-              if (mounted) {
-                setCurrentUser(profile);
-                syncProfileForm(profile);
-                await refreshAllData(profile.id);
-              }
+              await resolveAndApplySessionProfile(session.user, false);
             } catch (err) {
               console.error('Auth state sync error:', err);
             }
@@ -515,26 +560,63 @@ export default function App() {
   const handleSignIn = async (email: string, password: string) => {
     const client = getSupabaseClient();
     if (!client) return;
+    authFlowBusyRef.current = true;
     setBusy(true);
     setAuthError(null);
     setAuthNotice(null);
     try {
       const { data, error } = await client.auth.signInWithPassword({ email, password });
-      if (error) throw error;
-      if (!data.user) throw new Error('Sign in did not return a user.');
-      const profile = await ensureProfileAndWallet(client, data.user);
-      setCurrentUser(profile);
-      syncProfileForm(profile);
-      await refreshAllData(profile.id);
-      if (profile.role === 'admin') {
-        setAdminTab('catalog');
-      } else {
-        setSellerTab('catalog');
+      if (error) {
+        setAuthError(mapSignInAuthError(error.message));
+        return;
       }
-      showToast(`Signed in as ${profile.name}`);
+      if (!data.user) {
+        setAuthError('We could not find your seller profile. Please sign up again or contact the admin.');
+        return;
+      }
+
+      const emailLower = String(data.user.email || email).trim().toLowerCase();
+      if (emailLower === ADMIN_EMAIL.toLowerCase()) {
+        const adminProfile = await ensureProfileAndWallet(client, data.user);
+        setCurrentUser(adminProfile);
+        syncProfileForm(adminProfile);
+        await refreshAllData(adminProfile.id);
+        setAdminTab('catalog');
+        showToast(`Signed in as ${adminProfile.name}`);
+        return;
+      }
+
+      // Always re-fetch the seller's profile fresh from Supabase (never stale cached status)
+      const freshProfile = await fetchProfileById(client, data.user.id);
+      if (!freshProfile) {
+        await client.auth.signOut();
+        setCurrentUser(null);
+        setAuthError('We could not find your seller profile. Please sign up again or contact the admin.');
+        return;
+      }
+      if (freshProfile.status === 'pending') {
+        await client.auth.signOut();
+        setCurrentUser(null);
+        setAuthError('Your account is awaiting admin approval. Please wait for the admin to approve it.');
+        return;
+      }
+      if (freshProfile.status === 'rejected') {
+        await client.auth.signOut();
+        setCurrentUser(null);
+        setAuthError('Your seller application was not approved. Please contact the admin.');
+        return;
+      }
+
+      await ensureWalletRow(client, freshProfile.id);
+      setCurrentUser(freshProfile);
+      syncProfileForm(freshProfile);
+      await refreshAllData(freshProfile.id);
+      setSellerTab('catalog');
+      showToast(`Signed in as ${freshProfile.name}`);
     } catch (err: any) {
-      setAuthError(err?.message || 'Sign in failed. Please check your email and password.');
+      setAuthError(mapSignInAuthError(err?.message));
     } finally {
+      authFlowBusyRef.current = false;
       setBusy(false);
     }
   };
@@ -552,6 +634,7 @@ export default function App() {
       setAuthError('This email is reserved for Admin sign in.');
       return;
     }
+    authFlowBusyRef.current = true;
     setBusy(true);
     setAuthError(null);
     setAuthNotice(null);
@@ -571,7 +654,7 @@ export default function App() {
       if (error) throw error;
       if (!data.user) throw new Error('Registration did not return a user account.');
 
-      const profile = await ensureProfileAndWallet(client, data.user, {
+      await ensureProfileAndWallet(client, data.user, {
         email: payload.email,
         name: payload.name,
         phone: payload.phone,
@@ -580,19 +663,16 @@ export default function App() {
       });
 
       if (data.session) {
-        setCurrentUser(profile);
-        syncProfileForm(profile);
-        await refreshAllData(profile.id);
-        setSellerTab('profile');
-        showToast('Seller account created! Status: Pending Admin Approval.');
-      } else {
-        setAuthNotice(
-          'Seller account created and saved as Pending Approval. Please confirm your email if required, then sign in.'
-        );
+        await client.auth.signOut();
       }
+      setCurrentUser(null);
+      setAuthNotice(
+        'Seller account created! Your account is awaiting admin approval. Once approved by the admin, you can sign in here.'
+      );
     } catch (err: any) {
       setAuthError(err?.message || 'Could not create seller account.');
     } finally {
+      authFlowBusyRef.current = false;
       setBusy(false);
     }
   };
@@ -600,85 +680,13 @@ export default function App() {
   const handleSignOut = async () => {
     const client = getSupabaseClient();
     closeAllModals();
+    setMobileDrawerOpen(false);
     if (client) {
       await client.auth.signOut();
     }
     setCurrentUser(null);
     setAuthError(null);
     setAuthNotice(null);
-  };
-
-  // Seller: Generate Bengali AI captions (Gemini when configured, built-in fallback otherwise)
-  const handleGenerateCaptions = async () => {
-    if (!sellTitle.trim()) {
-      showToast('Enter a product title first.');
-      return;
-    }
-    setGeneratingCaptions(true);
-    try {
-      const options = await generateBengaliCaptions(sellTitle.trim(), sellDetails.trim());
-      setCaptionOptions(options);
-      if (!sellCaption.trim() && options[0]) {
-        setSellCaption(options[0]);
-      }
-      showToast('3 Bengali caption options ready (no price mentioned).');
-    } finally {
-      setGeneratingCaptions(false);
-    }
-  };
-
-  // Seller: Submit new product listing
-  const handleSellerCreateProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const client = getSupabaseClient();
-    if (!client || !currentUser || !isApprovedSeller) return;
-
-    const cleanTitle = sellTitle.trim();
-    if (!cleanTitle) return;
-    if (products.some((p) => p.title.trim().toLowerCase() === cleanTitle.toLowerCase())) {
-      showToast('A product with this exact title already exists.');
-      return;
-    }
-
-    const mrpVal = Math.max(0, Number(sellMrp) || 0);
-    const resellerVal = sellResellerPrice.trim()
-      ? Math.max(0, Number(sellResellerPrice) || 0)
-      : Math.round(mrpVal * 0.7);
-
-    if (sellImageUrl.trim() && !isSafeUrl(sellImageUrl.trim())) {
-      showToast('Please enter a valid http(s) image URL.');
-      return;
-    }
-
-    setBusy(true);
-    try {
-      await createProductInDb(client, {
-        seller_id: currentUser.id,
-        title: cleanTitle,
-        category: sellCategory,
-        condition: sellCondition,
-        price: resellerVal,
-        mrp: mrpVal,
-        description: sellDetails.trim(),
-        caption: sellCaption.trim(),
-        image_url: sellImageUrl.trim(),
-        status: sellStockStatus
-      });
-      await refreshAllData();
-      setSellTitle('');
-      setSellResellerPrice('');
-      setSellMrp('');
-      setSellDetails('');
-      setSellCaption('');
-      setSellImageUrl('');
-      setCaptionOptions([]);
-      setSellerTab('catalog');
-      showToast('Product published to Supabase catalog!');
-    } catch (err: any) {
-      showToast(`Failed to publish product: ${err?.message || 'Error'}`);
-    } finally {
-      setBusy(false);
-    }
   };
 
   // Seller: Submit Manual Order
@@ -712,15 +720,14 @@ export default function App() {
         customerName: orderCustomerName,
         customerPhone: orderCustomerPhone,
         customerAddress: orderCustomerAddress,
-        giftNote: orderGiftNote,
         profitOwnerId: currentUser.id
       });
       await refreshAllData();
       setOrderCustomerName('');
       setOrderCustomerPhone('');
       setOrderCustomerAddress('');
+      setOrderQty('1');
       setOrderAdvancePaid('0');
-      setOrderGiftNote('');
       const selectedCourier = couriers.find((c) => c.name === orderCourierName);
       setOrderTrackingId(`${selectedCourier?.prefix || 'TRK-'}${Math.floor(100000 + Math.random() * 900000)}`);
       setSellerTab('orders');
@@ -948,7 +955,7 @@ export default function App() {
     }
   };
 
-  // Admin: Save Site Settings (site_name, logo, tagline, support_phone) to site_settings
+  // Admin: Save Site Settings (site_name, logo, tagline, support_phone, cloudinary + hero banner) to site_settings
   const handleSaveSiteSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     const client = getSupabaseClient();
@@ -957,13 +964,20 @@ export default function App() {
       showToast('Please enter a valid http(s) logo URL or upload an image file.');
       return;
     }
+    if (siteSettings.heroBannerUrl.trim() && !isSafeUrl(siteSettings.heroBannerUrl.trim())) {
+      showToast('Please enter a valid http(s) hero banner URL.');
+      return;
+    }
     setBusy(true);
     try {
       await Promise.all([
         upsertSiteSetting(client, 'site_name', siteSettings.siteName.trim() || 'Gift For Happiness'),
         upsertSiteSetting(client, 'logo', siteSettings.logoUrl.trim()),
         upsertSiteSetting(client, 'tagline', siteSettings.tagline.trim()),
-        upsertSiteSetting(client, 'support_phone', siteSettings.supportPhone.trim())
+        upsertSiteSetting(client, 'support_phone', siteSettings.supportPhone.trim()),
+        upsertSiteSetting(client, 'cloudinary_cloud_name', siteSettings.cloudinaryCloudName.trim()),
+        upsertSiteSetting(client, 'cloudinary_upload_preset', siteSettings.cloudinaryUploadPreset.trim()),
+        upsertSiteSetting(client, 'hero_banner_url', siteSettings.heroBannerUrl.trim())
       ]);
       await refreshAllData();
       showToast('Site settings saved to Supabase!');
@@ -999,8 +1013,11 @@ export default function App() {
 
   if (booting) {
     return (
-      <div className="min-h-screen bg-[#f8f7f4] flex items-center justify-center text-stone-600 text-sm font-medium">
-        Loading {siteSettings.siteName}...
+      <div className="min-h-screen bg-[#faf7f0] islamic-pattern-light flex flex-col items-center justify-center gap-3 text-[#083b28] text-sm font-medium p-6">
+        <p dir="rtl" lang="ar" className="font-arabic text-2xl font-bold text-[#0d5c3f]">
+          بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+        </p>
+        <span className="text-stone-700">Loading {siteSettings.siteName}...</span>
       </div>
     );
   }
@@ -1020,202 +1037,274 @@ export default function App() {
     );
   }
 
-  return (
-    <div className="min-h-screen bg-[#f8f7f4] text-stone-900 pb-16">
-      {/* Toast */}
-      {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-[60] max-w-sm bg-[#022448] text-white text-xs font-semibold px-4 py-3 rounded-2xl shadow-xl border border-white/10">
-          {toastMessage}
+  const sellerNavItems: Array<{
+    tab: SellerTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }> = [
+    { tab: 'catalog', label: 'Catalog', icon: Store },
+    { tab: 'order-entry', label: 'Manual Order', icon: ClipboardList },
+    { tab: 'orders', label: 'My Orders', icon: ShoppingBag, badge: mySellerOrders.length },
+    { tab: 'wallet', label: 'Wallet', icon: Wallet },
+    { tab: 'messages', label: 'Messages', icon: MessageCircle },
+    { tab: 'profile', label: 'Profile', icon: User }
+  ];
+
+  const adminNavItems: Array<{
+    tab: AdminTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }> = [
+    { tab: 'catalog', label: 'Products', icon: Package, badge: products.length },
+    { tab: 'couriers', label: 'Couriers', icon: Truck, badge: couriers.length },
+    { tab: 'queue', label: 'Queue', icon: Clock, badge: activeQueueOrders.length },
+    { tab: 'orders', label: 'All Orders', icon: ShoppingBag, badge: orders.length },
+    { tab: 'resellers', label: 'Applications', icon: ShieldCheck, badge: pendingSellers.length },
+    { tab: 'payouts', label: 'Payouts', icon: Wallet, badge: withdrawals.length },
+    { tab: 'users', label: 'Users', icon: Users, badge: profiles.length },
+    { tab: 'messages', label: 'Messages', icon: MessageCircle, badge: messages.length },
+    { tab: 'settings', label: 'Site Settings', icon: Settings }
+  ];
+
+  const renderSidebarContent = (onAfterNavigate?: () => void) => (
+    <div className="flex flex-col h-full bg-white">
+      {/* Top Emerald & Gold Accent Bar */}
+      <div className="h-1.5 bg-[#0d5c3f] border-b border-[#c9a227] shrink-0" />
+
+      {/* Prominent Dark Brand Header on Warm Ivory */}
+      <div className="bg-[#faf7f0] islamic-pattern-light px-5 pt-4 pb-4 border-b border-[#e6dfd0] space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <p dir="rtl" lang="ar" className="font-arabic text-base font-bold text-[#0d5c3f] leading-none">
+            بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+          </p>
+          {onAfterNavigate && (
+            <button
+              type="button"
+              aria-label="Close navigation menu"
+              onClick={onAfterNavigate}
+              className="p-1.5 rounded-xl bg-white border border-[#dfd7c5] hover:bg-[#f4efe4] text-stone-800 lg:hidden"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
-      )}
-
-      {/* Header */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-stone-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <button
-            type="button"
-            onClick={() => {
-              closeAllModals();
-              if (isAdmin) setAdminTab('catalog');
-              else setSellerTab('catalog');
-            }}
-            className="flex items-center gap-3 text-left shrink-0 cursor-pointer"
-          >
-            <div className="w-10 h-10 rounded-xl bg-[#022448] text-white flex items-center justify-center shadow-sm overflow-hidden">
-              {siteSettings.logoUrl ? (
-                <img src={siteSettings.logoUrl} alt={siteSettings.siteName} className="w-full h-full object-cover" />
-              ) : (
-                <Layers className="w-5 h-5" />
-              )}
-            </div>
-            <div>
-              <span className="text-base font-bold text-[#022448] block leading-tight">{siteSettings.siteName}</span>
-              <span className="hidden sm:block text-[11px] text-stone-500 leading-tight">{siteSettings.tagline}</span>
-            </div>
-          </button>
-
-          {/* Desktop Navigation */}
-          <nav className="hidden lg:flex items-center gap-1 bg-stone-100 p-1 rounded-xl text-xs font-semibold overflow-x-auto max-w-2xl">
-            {isAdmin ? (
-              <>
-                {(
-                  [
-                    ['catalog', 'Products'],
-                    ['couriers', 'Couriers'],
-                    ['queue', 'Queue'],
-                    ['orders', 'All Orders'],
-                    ['resellers', 'Applications'],
-                    ['payouts', 'Payouts'],
-                    ['users', 'Users'],
-                    ['messages', 'Messages'],
-                    
-                    ['settings', 'Site Settings']
-                  ] as [AdminTab, string][]
-                ).map(([tab, label]) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    onClick={() => {
-                      closeAllModals();
-                      setAdminTab(tab);
-                    }}
-                    className={`px-3 py-1.5 rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-all ${
-                      adminTab === tab ? 'bg-white text-[#022448] shadow-sm' : 'text-stone-600 hover:text-stone-900'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </>
+        <div className="gold-hairline" />
+        <button
+          type="button"
+          onClick={() => {
+            closeAllModals();
+            if (isAdmin) setAdminTab('catalog');
+            else setSellerTab('catalog');
+            onAfterNavigate?.();
+          }}
+          className="flex items-center gap-3 text-left w-full cursor-pointer group"
+        >
+          <div className="w-10 h-10 rounded-xl bg-[#0d5c3f] border border-[#c9a227] text-[#c9a227] flex items-center justify-center shadow-sm overflow-hidden shrink-0">
+            {siteSettings.logoUrl ? (
+              <img src={siteSettings.logoUrl} alt={siteSettings.siteName} className="w-full h-full object-cover" />
             ) : (
-              <>
-                {(
-                  [
-                    ['catalog', 'Catalog'],
-                    ['sell-item', 'Sell an item'],
-                    ['order-entry', 'Manual Order'],
-                    ['orders', `My Orders (${mySellerOrders.length})`],
-                    ['wallet', 'Wallet'],
-                    ['messages', 'Messages'],
-                    ['profile', 'Profile']
-                  ] as [SellerTab, string][]
-                ).map(([tab, label]) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    onClick={() => {
-                      closeAllModals();
-                      setSellerTab(tab);
-                    }}
-                    className={`px-3 py-1.5 rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-all ${
-                      sellerTab === tab ? 'bg-white text-[#022448] shadow-sm' : 'text-stone-600 hover:text-stone-900'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </>
+              <BookOpen className="w-5 h-5" />
             )}
-          </nav>
-
-          {/* User Controls */}
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => refreshAllData()}
-              title="Refresh data from Supabase"
-              className="p-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700"
-            >
-              <RefreshCw className="w-4 h-4" />
-            </button>
-            <div className="hidden sm:flex flex-col text-right">
-              <span className="text-xs font-bold text-stone-900 leading-tight">{currentUser.name}</span>
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-500">
-                {isAdmin ? 'Admin' : `Seller • ${currentUser.status}`}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="px-3 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-semibold flex items-center gap-1.5"
-            >
-              <LogOut className="w-3.5 h-3.5" /> Sign Out
-            </button>
           </div>
-        </div>
+          <div className="min-w-0">
+            <span className="text-[15px] font-extrabold text-[#083b28] block leading-tight truncate group-hover:text-[#0d5c3f] transition-colors">
+              {siteSettings.siteName}
+            </span>
+            <span className="text-xs font-medium text-stone-700 block leading-tight truncate mt-0.5">
+              {siteSettings.tagline}
+            </span>
+          </div>
+        </button>
+      </div>
 
-        {/* Mobile Nav Bar */}
-        <div className="lg:hidden border-t border-stone-200 px-4 py-3 flex flex-wrap items-center gap-2 bg-white">
-          {isAdmin
-            ? (
-                [
-                  ['catalog', `Products (${products.length})`],
-                  ['couriers', `Couriers (${couriers.length})`],
-                  ['queue', `Queue (${activeQueueOrders.length})`],
-                  ['orders', `Orders (${orders.length})`],
-                  ['resellers', `Apps (${pendingSellers.length})`],
-                  ['payouts', `Payouts (${withdrawals.length})`],
-                  ['users', `Users (${profiles.length})`],
-                  ['messages', `Messages (${messages.length})`],
-                  
-                  ['settings', 'Settings']
-                ] as [AdminTab, string][]
-              ).map(([tab, label]) => (
+      {/* Navigation Links */}
+      <nav aria-label="Main navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+        <p className="px-3 pb-1.5 text-[10px] font-bold uppercase tracking-[0.16em] text-stone-600">
+          {isAdmin ? 'Admin Workspace' : 'Seller Portal'}
+        </p>
+
+        {isAdmin
+          ? adminNavItems.map(({ tab, label, icon: Icon, badge }) => {
+              const active = adminTab === tab || (tab === 'settings' && adminTab === 'content');
+              return (
                 <button
                   key={tab}
                   type="button"
                   onClick={() => {
                     closeAllModals();
                     setAdminTab(tab);
+                    onAfterNavigate?.();
                   }}
-                  className={`px-3 py-2.5 rounded-xl text-sm font-bold ${
-                    adminTab === tab ? 'bg-[#022448] text-white' : 'bg-stone-100 text-stone-700'
+                  className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                    active
+                      ? 'bg-[#0d5c3f] text-white shadow-sm'
+                      : 'text-stone-800 hover:bg-[#faf7f0] hover:text-[#0d5c3f]'
                   }`}
                 >
-                  {label}
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#c9a227]' : 'text-stone-600'}`} />
+                    <span className="truncate">{label}</span>
+                  </span>
+                  {badge !== undefined && (
+                    <span
+                      className={`text-[11px] font-bold tabular-nums px-2 py-0.5 rounded-lg ${
+                        active ? 'bg-white/20 text-white' : 'bg-[#f4efe4] text-stone-800'
+                      }`}
+                    >
+                      {badge}
+                    </span>
+                  )}
                 </button>
-              ))
-            : (
-                [
-                  ['catalog', 'Catalog'],
-                  ['sell-item', 'Sell an item'],
-                  ['order-entry', 'Manual Order'],
-                  ['orders', `My Orders (${mySellerOrders.length})`],
-                  ['wallet', 'Wallet'],
-                  ['messages', 'Messages'],
-                  ['profile', 'Profile']
-                ] as [SellerTab, string][]
-              ).map(([tab, label]) => (
+              );
+            })
+          : sellerNavItems.map(({ tab, label, icon: Icon, badge }) => {
+              const active = sellerTab === tab;
+              return (
                 <button
                   key={tab}
                   type="button"
                   onClick={() => {
                     closeAllModals();
                     setSellerTab(tab);
+                    onAfterNavigate?.();
                   }}
-                  className={`px-3 py-2.5 rounded-xl text-sm font-bold ${
-                    sellerTab === tab ? 'bg-[#022448] text-white' : 'bg-stone-100 text-stone-700'
+                  className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                    active
+                      ? 'bg-[#0d5c3f] text-white shadow-sm'
+                      : 'text-stone-800 hover:bg-[#faf7f0] hover:text-[#0d5c3f]'
                   }`}
                 >
-                  {label}
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#c9a227]' : 'text-stone-600'}`} />
+                    <span className="truncate">{label}</span>
+                  </span>
+                  {badge !== undefined && (
+                    <span
+                      className={`text-[11px] font-bold tabular-nums px-2 py-0.5 rounded-lg ${
+                        active ? 'bg-white/20 text-white' : 'bg-[#f4efe4] text-stone-800'
+                      }`}
+                    >
+                      {badge}
+                    </span>
+                  )}
                 </button>
-              ))}
+              );
+            })}
+      </nav>
+
+      {/* Sidebar Account Footer */}
+      <div className="p-3 border-t border-[#ece5d5] bg-[#faf7f0] space-y-2.5">
+        <div className="px-2 py-1 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-stone-900 truncate">{currentUser.name}</p>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[#0d5c3f] truncate">
+              {isAdmin ? 'Admin' : `Seller • ${currentUser.status}`}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => refreshAllData()}
+            title="Refresh data from Supabase"
+            className="p-2 rounded-xl bg-white border border-[#dfd7c5] hover:bg-[#f4efe4] text-[#0d5c3f] shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={handleSignOut}
+          className="w-full py-2.5 px-3 rounded-xl bg-white border border-[#dfd7c5] hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-stone-800 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+        >
+          <LogOut className="w-3.5 h-3.5" /> Sign Out
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#faf7f0] text-stone-900">
+      {/* Toast */}
+      {toastMessage && (
+        <div className="fixed bottom-5 right-5 z-[60] max-w-sm bg-[#083b28] text-white text-xs font-semibold px-4 py-3 rounded-2xl shadow-xl border border-[#c9a227]">
+          {toastMessage}
+        </div>
+      )}
+
+      {/* Desktop Fixed Left Sidebar */}
+      <aside className="hidden lg:flex lg:flex-col lg:fixed lg:inset-y-0 lg:left-0 lg:w-64 border-r border-[#e6dfd0] z-40 shadow-xs">
+        {renderSidebarContent()}
+      </aside>
+
+      {/* Mobile Sticky Top Bar with 3-line Hamburger */}
+      <header className="lg:hidden sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-[#e6dfd0]">
+        <div className="px-4 h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              aria-label="Open navigation menu"
+              onClick={() => setMobileDrawerOpen(true)}
+              className="p-2.5 rounded-xl bg-[#faf7f0] border border-[#dfd7c5] text-[#0d5c3f] hover:bg-[#f4efe4] shrink-0"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                closeAllModals();
+                if (isAdmin) setAdminTab('catalog');
+                else setSellerTab('catalog');
+              }}
+              className="min-w-0 text-left"
+            >
+              <span className="text-[15px] font-extrabold text-[#083b28] block leading-tight truncate">
+                {siteSettings.siteName}
+              </span>
+              <span dir="rtl" lang="ar" className="font-arabic text-xs font-bold text-[#0d5c3f] block leading-tight">
+                بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+              </span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => refreshAllData()}
+            title="Refresh data from Supabase"
+            className="p-2.5 rounded-xl bg-[#faf7f0] border border-[#dfd7c5] text-[#0d5c3f] hover:bg-[#f4efe4] shrink-0"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+      {/* Mobile Slide-Over Navigation Drawer */}
+      {mobileDrawerOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-stone-950/50 backdrop-blur-xs"
+            onClick={() => setMobileDrawerOpen(false)}
+          />
+          <div className="relative w-72 max-w-[85vw] h-full bg-white shadow-2xl border-r border-[#e6dfd0] z-10">
+            {renderSidebarContent(() => setMobileDrawerOpen(false))}
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Viewport */}
+      <div className="lg:pl-64 min-h-screen pb-16">
+        <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
         {/* ============================================================ */}
         {/* SELLER PORTAL (Sellers NEVER see Admin panel)                */}
         {/* ============================================================ */}
         {!isAdmin && (
           <div className="space-y-6">
             {currentUser.status === 'pending' && (
-              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-start gap-3">
-                <Clock className="w-5 h-5 shrink-0 mt-0.5 text-amber-700" />
+              <div className="p-4 rounded-2xl bg-[#faf7f0] border border-[#c9a227]/60 text-stone-900 text-sm flex items-start gap-3">
+                <Clock className="w-5 h-5 shrink-0 mt-0.5 text-[#c9a227]" />
                 <div>
-                  <p className="font-bold">Seller Account Pending Admin Approval</p>
-                  <p className="text-xs text-amber-800 mt-0.5">
-                    You can browse the catalog and complete your Profile details now. Listing items and submitting orders will unlock as soon as Admin approves your account.
+                  <p className="font-bold text-[#083b28]">Seller Account Pending Admin Approval</p>
+                  <p className="text-xs text-stone-700 mt-0.5">
+                    Your account is awaiting admin approval. Order entry will unlock once Admin approves your account.
                   </p>
                 </div>
               </div>
@@ -1225,9 +1314,9 @@ export default function App() {
               <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-sm flex items-start gap-3">
                 <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-rose-700" />
                 <div>
-                  <p className="font-bold">Seller Application Rejected</p>
+                  <p className="font-bold">Seller Application Not Approved</p>
                   <p className="text-xs text-rose-800 mt-0.5">
-                    Please update your Profile details or message Admin in the Messages tab.
+                    Please contact the admin if you believe this is an error.
                   </p>
                 </div>
               </div>
@@ -1235,33 +1324,32 @@ export default function App() {
 
             {/* SELLER: CATALOG */}
             {sellerTab === 'catalog' && (
-              <div className="space-y-6">
-                {siteContent.announcementBanner && (
-                  <div className="p-4 rounded-2xl bg-[#022448] text-white text-xs sm:text-sm font-medium">
-                    {siteContent.announcementBanner}
-                  </div>
-                )}
+              <div className="space-y-7">
+                <HeroSection siteSettings={siteSettings} siteContent={siteContent} />
+                <DailySection />
 
-                <div className="bg-white rounded-3xl border border-stone-200 p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
+                <div className="bg-white rounded-3xl border border-[#e6dfd0] p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
                   <div>
-                    <h1 className="text-2xl font-bold text-[#022448]">{siteContent.heroTitle}</h1>
-                    <p className="text-xs sm:text-sm text-stone-500 mt-1">{siteContent.heroSubtitle}</p>
+                    <h2 className="text-xl font-bold text-[#083b28]">Product Catalog ({filteredProducts.length})</h2>
+                    <p className="text-xs text-stone-600 mt-0.5">
+                      Browse handmade miniature bookshelves &amp; custom gifts ready for manual ordering.
+                    </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="relative">
-                      <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <Search className="w-4 h-4 text-stone-600 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder="Search products..."
-                        className="pl-9 pr-4 py-2 bg-stone-50 border border-stone-200 rounded-xl text-xs w-52"
+                        className="pl-9 pr-4 py-2 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-xs text-stone-900 placeholder:text-stone-600 w-52 focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
                       />
                     </div>
                     <select
                       value={categoryFilter}
                       onChange={(e) => setCategoryFilter(e.target.value)}
-                      className="px-3 py-2 bg-stone-50 border border-stone-200 rounded-xl text-xs font-semibold text-stone-700"
+                      className="px-3 py-2 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-xs font-semibold text-stone-800"
                     >
                       <option value="All">All Categories</option>
                       {siteContent.categories.map((cat) => (
@@ -1272,34 +1360,25 @@ export default function App() {
                 </div>
 
                 {filteredProducts.length === 0 ? (
-                  <div className="bg-white rounded-3xl border border-stone-200 p-12 text-center space-y-3 shadow-sm">
-                    <Package className="w-10 h-10 text-stone-300 mx-auto" />
-                    <h3 className="text-lg font-bold text-[#022448]">No Products in Catalog Yet</h3>
-                    <p className="text-xs text-stone-500 max-w-md mx-auto">
+                  <div className="bg-white rounded-3xl border border-[#e6dfd0] p-12 text-center space-y-3 shadow-sm">
+                    <Package className="w-10 h-10 text-[#c9a227] mx-auto" />
+                    <h3 className="text-lg font-bold text-[#083b28]">No Products in Catalog Yet</h3>
+                    <p className="text-xs text-stone-600 max-w-md mx-auto">
                       {products.length === 0
-                        ? 'Your live Supabase catalog is empty. Approved sellers or Admin can add products to get started.'
+                        ? 'Your catalog is currently empty. New products added by Admin will appear here automatically.'
                         : 'No products match your current search filter.'}
                     </p>
-                    {isApprovedSeller && (
-                      <button
-                        type="button"
-                        onClick={() => setSellerTab('sell-item')}
-                        className="px-4 py-2.5 bg-[#022448] text-white rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
-                      >
-                        <Plus className="w-4 h-4" /> List First Product
-                      </button>
-                    )}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5">
                     {filteredProducts.map((product) => {
                       const profit = Math.max(0, Number(product.mrp) - Number(product.price));
                       return (
                         <div
                           key={product.id}
-                          className="bg-white rounded-3xl border border-stone-200 overflow-hidden shadow-sm hover:shadow-md transition-all flex flex-col"
+                          className="bg-white rounded-3xl border border-[#e6dfd0] overflow-hidden shadow-sm hover:shadow-md transition-all flex flex-col"
                         >
-                          <div className="h-48 bg-stone-100 relative overflow-hidden">
+                          <div className="h-48 bg-[#f4efe4] relative overflow-hidden">
                             {product.image_url ? (
                               <img
                                 src={product.image_url}
@@ -1307,32 +1386,32 @@ export default function App() {
                                 className="w-full h-full object-cover"
                               />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center text-stone-400 text-xs font-semibold">
+                              <div className="w-full h-full flex items-center justify-center text-stone-600 text-xs font-semibold islamic-pattern-light">
                                 No Image
                               </div>
                             )}
-                            <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-white/95 text-[10px] font-bold text-[#022448] shadow-sm">
+                            <span className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-white/95 border border-[#e6dfd0] text-[10px] font-bold text-[#083b28] shadow-xs">
                               {product.status}
                             </span>
                           </div>
                           <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                             <div className="space-y-1.5">
-                              <span className="text-[10px] font-bold uppercase tracking-wider text-stone-500">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-stone-700">
                                 {product.category}
                               </span>
-                              <h3 className="text-base font-bold text-[#022448] leading-snug">{product.title}</h3>
-                              <div className="grid grid-cols-3 gap-2 pt-2 text-center font-mono">
-                                <div className="p-2 rounded-xl bg-stone-50 border border-stone-200">
-                                  <span className="text-[10px] text-stone-500 block font-sans">Reseller</span>
+                              <h3 className="text-base font-bold text-[#083b28] leading-snug">{product.title}</h3>
+                              <div className="grid grid-cols-3 gap-2 pt-2 text-center font-mono tabular-nums">
+                                <div className="p-2 rounded-xl bg-[#faf7f0] border border-[#e6dfd0]">
+                                  <span className="text-[10px] font-medium text-stone-700 block font-sans">Reseller</span>
                                   <span className="text-xs font-bold text-stone-900">৳{product.price}</span>
                                 </div>
-                                <div className="p-2 rounded-xl bg-stone-50 border border-stone-200">
-                                  <span className="text-[10px] text-stone-500 block font-sans">MRP</span>
-                                  <span className="text-xs font-bold text-[#022448]">৳{product.mrp}</span>
+                                <div className="p-2 rounded-xl bg-[#faf7f0] border border-[#e6dfd0]">
+                                  <span className="text-[10px] font-medium text-stone-700 block font-sans">MRP</span>
+                                  <span className="text-xs font-bold text-[#0d5c3f]">৳{product.mrp}</span>
                                 </div>
                                 <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200">
-                                  <span className="text-[10px] text-emerald-700 block font-sans">Profit</span>
-                                  <span className="text-xs font-bold text-emerald-800">৳{profit}</span>
+                                  <span className="text-[10px] font-semibold text-[#0d5c3f] block font-sans">Profit</span>
+                                  <span className="text-xs font-bold text-[#083b28]">৳{profit}</span>
                                 </div>
                               </div>
                             </div>
@@ -1341,7 +1420,7 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => setSelectedProduct(product)}
-                                className="flex-1 py-2 px-3 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-semibold"
+                                className="flex-1 py-2 px-3 rounded-xl bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-900 text-xs font-semibold cursor-pointer"
                               >
                                 Details
                               </button>
@@ -1349,9 +1428,9 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => copyToClipboard(product.caption)}
-                                  className="py-2 px-3 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-semibold flex items-center gap-1"
+                                  className="py-2 px-3 rounded-xl bg-[#faf7f0] hover:bg-[#f2ecdd] border border-[#c9a227]/70 text-stone-900 text-xs font-semibold flex items-center gap-1 cursor-pointer"
                                 >
-                                  <Copy className="w-3.5 h-3.5" /> Caption
+                                  <Copy className="w-3.5 h-3.5 text-[#0d5c3f]" /> Caption
                                 </button>
                               )}
                               {isApprovedSeller && (
@@ -1362,9 +1441,9 @@ export default function App() {
                                     setOrderSellingPrice(String(product.mrp));
                                     setSellerTab('order-entry');
                                   }}
-                                  className="flex-1 py-2 px-3 rounded-xl bg-[#022448] hover:bg-[#021c38] text-white text-xs font-semibold"
+                                  className="flex-1 py-2 px-3 rounded-xl bg-[#0d5c3f] hover:bg-[#09442e] text-white text-xs font-semibold cursor-pointer"
                                 >
-                                  Order Entry
+                                  Order
                                 </button>
                               )}
                             </div>
@@ -1377,204 +1456,28 @@ export default function App() {
               </div>
             )}
 
-            {/* SELLER: SELL AN ITEM */}
-            {sellerTab === 'sell-item' && (
-              <div className="max-w-2xl mx-auto bg-white rounded-3xl border border-stone-200 p-6 sm:p-8 shadow-sm space-y-6">
-                <div>
-                  <h2 className="text-2xl font-bold text-[#022448]">Sell an Item</h2>
-                  <p className="text-xs text-stone-500 mt-1">
-                    List a product directly into the live Supabase catalog with natural Bengali captions.
-                  </p>
-                </div>
-
-                {!isApprovedSeller ? (
-                  <div className="p-6 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
-                    Your seller account must be <strong>Approved</strong> by Admin before you can list products.
-                  </div>
-                ) : (
-                  <form onSubmit={handleSellerCreateProduct} className="space-y-4">
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Product Title</label>
-                      <input
-                        type="text"
-                        required
-                        value={sellTitle}
-                        onChange={(e) => setSellTitle(e.target.value)}
-                        placeholder="e.g. Miniature Reading Corner Shelf"
-                        className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-semibold"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Category</label>
-                        <select
-                          value={sellCategory}
-                          onChange={(e) => setSellCategory(e.target.value)}
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
-                        >
-                          {siteContent.categories.map((cat) => (
-                            <option key={cat} value={cat}>{cat}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Condition</label>
-                        <select
-                          value={sellCondition}
-                          onChange={(e) => setSellCondition(e.target.value)}
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
-                        >
-                          <option value="Handmade">Handmade</option>
-                          <option value="New">New</option>
-                          <option value="Custom">Custom</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Stock Status</label>
-                        <select
-                          value={sellStockStatus}
-                          onChange={(e) => setSellStockStatus(e.target.value)}
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
-                        >
-                          <option value="In Stock">In Stock</option>
-                          <option value="Low Stock">Low Stock</option>
-                          <option value="Made to Order">Made to Order</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Reseller Price (৳)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          required
-                          value={sellResellerPrice}
-                          onChange={(e) => setSellResellerPrice(e.target.value)}
-                          placeholder="1250"
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">MRP (৳)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          required
-                          value={sellMrp}
-                          onChange={(e) => setSellMrp(e.target.value)}
-                          placeholder="1850"
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-emerald-700 mb-1">Profit (৳)</label>
-                        <div className="px-3 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-sm font-mono font-bold text-emerald-800">
-                          ৳{Math.max(0, (Number(sellMrp) || 0) - (Number(sellResellerPrice) || 0))}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Image URL (Optional)</label>
-                      <input
-                        type="text"
-                        value={sellImageUrl}
-                        onChange={(e) => setSellImageUrl(e.target.value)}
-                        placeholder="https://..."
-                        className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Product Details</label>
-                      <textarea
-                        rows={2}
-                        value={sellDetails}
-                        onChange={(e) => setSellDetails(e.target.value)}
-                        placeholder="Material, tiny books, warm LED lights, size..."
-                        className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="text-xs font-semibold text-stone-700">Bengali Selling Caption (No Price)</label>
-                        <button
-                          type="button"
-                          disabled={generatingCaptions}
-                          onClick={handleGenerateCaptions}
-                          className="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1.5"
-                        >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          {generatingCaptions ? 'Generating...' : 'Generate Bengali Captions'}
-                        </button>
-                      </div>
-
-                      {captionOptions.length > 0 && (
-                        <div className="space-y-1.5">
-                          {captionOptions.map((opt, idx) => (
-                            <button
-                              key={idx}
-                              type="button"
-                              onClick={() => setSellCaption(opt)}
-                              className={`w-full text-left p-3 rounded-xl border text-xs transition-all ${
-                                sellCaption === opt
-                                  ? 'bg-[#022448] text-white border-[#022448]'
-                                  : 'bg-stone-50 hover:bg-stone-100 text-stone-800 border-stone-200'
-                              }`}
-                            >
-                              {opt}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      <textarea
-                        rows={3}
-                        value={sellCaption}
-                        onChange={(e) => setSellCaption(e.target.value)}
-                        placeholder="Write or pick a natural Bengali caption..."
-                        className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
-                    >
-                      {busy ? 'Publishing...' : 'Publish Listing'}
-                    </button>
-                  </form>
-                )}
-              </div>
-            )}
-
-            {/* SELLER: MANUAL ORDER ENTRY */}
+            {/* SELLER: MANUAL ORDER ENTRY (Simplified single-column, essential fields only) */}
             {sellerTab === 'order-entry' && (
-              <div className="max-w-2xl mx-auto bg-white rounded-3xl border border-stone-200 p-6 sm:p-8 shadow-sm space-y-6">
-                <div>
-                  <h2 className="text-2xl font-bold text-[#022448]">Manual Order Entry</h2>
-                  <p className="text-xs text-stone-500 mt-1">
-                    Enter customer orders using Admin&apos;s courier list. Profit is added to Pending Profit until Delivered.
+              <div className="max-w-xl mx-auto bg-white rounded-3xl border border-[#e6dfd0] p-6 sm:p-8 shadow-sm space-y-6">
+                <div className="space-y-1">
+                  <h2 className="text-2xl font-bold text-[#083b28]">Manual Order</h2>
+                  <p className="text-xs text-stone-600">
+                    Submit a customer order quickly. Your profit moves from Pending to Available once Delivered.
                   </p>
                 </div>
 
                 {!isApprovedSeller ? (
-                  <div className="p-6 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
+                  <div className="p-6 rounded-2xl bg-[#faf7f0] border border-[#c9a227]/60 text-stone-900 text-sm">
                     Your seller account must be <strong>Approved</strong> by Admin before submitting orders.
                   </div>
                 ) : products.length === 0 ? (
-                  <div className="p-8 text-center text-sm text-stone-500 bg-stone-50 rounded-2xl border border-stone-200">
-                    No products available yet. Add a product in <strong>Sell an item</strong> or ask Admin to add catalog items first.
+                  <div className="p-8 text-center text-sm text-stone-600 bg-[#faf7f0] rounded-2xl border border-[#e6dfd0]">
+                    No products available in the catalog yet. Ask Admin to add catalog items first.
                   </div>
                 ) : (
                   <form onSubmit={handleSellerPlaceOrder} className="space-y-4">
                     <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Select Product</label>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">Product</label>
                       <select
                         required
                         value={orderProductId}
@@ -1584,7 +1487,7 @@ export default function App() {
                           const p = products.find((item) => item.id === nextId);
                           if (p) setOrderSellingPrice(String(p.mrp));
                         }}
-                        className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-semibold"
+                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
                       >
                         <option value="">Choose a product...</option>
                         {products.map((p) => (
@@ -1595,127 +1498,117 @@ export default function App() {
                       </select>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Customer Name</label>
-                        <input
-                          type="text"
-                          required
-                          value={orderCustomerName}
-                          onChange={(e) => setOrderCustomerName(e.target.value)}
-                          placeholder="Customer full name"
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Customer Phone</label>
-                        <input
-                          type="tel"
-                          required
-                          value={orderCustomerPhone}
-                          onChange={(e) => setOrderCustomerPhone(e.target.value)}
-                          placeholder="01XXXXXXXXX"
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
-                        />
-                      </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">Quantity</label>
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={orderQty}
+                        onChange={(e) => setOrderQty(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
+                      />
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Full Delivery Address</label>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">Selling Price per Unit (৳)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        required
+                        value={orderSellingPrice}
+                        onChange={(e) => setOrderSellingPrice(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
+                      />
+                    </div>
+
+                    <div className="gold-hairline my-1" />
+
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">Customer Name</label>
                       <input
                         type="text"
+                        required
+                        value={orderCustomerName}
+                        onChange={(e) => setOrderCustomerName(e.target.value)}
+                        placeholder="Customer full name"
+                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">Customer Phone</label>
+                      <input
+                        type="tel"
+                        required
+                        value={orderCustomerPhone}
+                        onChange={(e) => setOrderCustomerPhone(e.target.value)}
+                        placeholder="01XXXXXXXXX"
+                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">Delivery Address</label>
+                      <textarea
+                        rows={2}
                         required
                         value={orderCustomerAddress}
                         onChange={(e) => setOrderCustomerAddress(e.target.value)}
                         placeholder="House, Road, Area, District"
-                        className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
                       />
                     </div>
 
-                    <div className="grid grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Selling Price (৳)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          required
-                          value={orderSellingPrice}
-                          onChange={(e) => setOrderSellingPrice(e.target.value)}
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Quantity</label>
-                        <input
-                          type="number"
-                          min={1}
-                          required
-                          value={orderQty}
-                          onChange={(e) => setOrderQty(e.target.value)}
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Advance Paid (৳)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={orderAdvancePaid}
-                          onChange={(e) => setOrderAdvancePaid(e.target.value)}
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Delivery Zone</label>
-                        <select
-                          value={orderZone}
-                          onChange={(e) => setOrderZone(e.target.value as 'inside' | 'outside')}
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
-                        >
-                          <option value="inside">Inside Dhaka (৳{siteContent.insideDhakaCost})</option>
-                          <option value="outside">Outside Dhaka (৳{siteContent.outsideDhakaCost})</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Courier (Admin List)</label>
-                        <select
-                          value={orderCourierName}
-                          onChange={(e) => {
-                            const nextName = e.target.value;
-                            setOrderCourierName(nextName);
-                            const c = couriers.find((item) => item.name === nextName);
-                            if (c) setOrderTrackingId(`${c.prefix}${Math.floor(100000 + Math.random() * 900000)}`);
-                          }}
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
-                        >
-                          {couriers.map((c) => (
-                            <option key={c.id} value={c.name}>{c.name}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Tracking ID</label>
-                        <input
-                          type="text"
-                          required
-                          value={orderTrackingId}
-                          onChange={(e) => setOrderTrackingId(e.target.value)}
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
-                        />
-                      </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">Delivery Zone</label>
+                      <select
+                        value={orderZone}
+                        onChange={(e) => setOrderZone(e.target.value as 'inside' | 'outside')}
+                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
+                      >
+                        <option value="inside">Inside Dhaka (৳{siteContent.insideDhakaCost})</option>
+                        <option value="outside">Outside Dhaka (৳{siteContent.outsideDhakaCost})</option>
+                      </select>
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Gift Note (Optional)</label>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">Courier</label>
+                      <select
+                        value={orderCourierName}
+                        onChange={(e) => {
+                          const nextName = e.target.value;
+                          setOrderCourierName(nextName);
+                          const c = couriers.find((item) => item.name === nextName);
+                          if (c) setOrderTrackingId(`${c.prefix}${Math.floor(100000 + Math.random() * 900000)}`);
+                        }}
+                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
+                      >
+                        {couriers.map((c) => (
+                          <option key={c.id} value={c.name}>{c.name}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">Tracking ID</label>
                       <input
                         type="text"
-                        value={orderGiftNote}
-                        onChange={(e) => setOrderGiftNote(e.target.value)}
-                        placeholder="Optional message card note"
-                        className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                        required
+                        value={orderTrackingId}
+                        onChange={(e) => setOrderTrackingId(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">Advance Paid (৳ — optional)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={orderAdvancePaid}
+                        onChange={(e) => setOrderAdvancePaid(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
                       />
                     </div>
 
@@ -1730,25 +1623,27 @@ export default function App() {
                       const estProfit = prod ? Math.max(0, (unitPrice - prod.price) * qty) : 0;
 
                       return (
-                        <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-1.5 text-xs font-mono">
+                        <div className="p-4 rounded-2xl bg-[#faf7f0] border border-[#e5d39b] space-y-1.5 text-xs font-mono tabular-nums">
                           <div className="flex justify-between">
-                            <span className="text-stone-500">Subtotal ({qty} × ৳{unitPrice}):</span>
-                            <span className="font-semibold">৳{subtotal}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span className="text-stone-500">Delivery Charge:</span>
-                            <span className="font-semibold">৳{delivery}</span>
+                            <span className="text-stone-600 font-sans">Subtotal ({qty} × ৳{unitPrice}):</span>
+                            <span className="font-semibold text-stone-900">৳{subtotal}</span>
                           </div>
                           <div className="flex justify-between">
-                            <span className="text-stone-500">Advance Paid:</span>
-                            <span className="font-semibold">-৳{adv}</span>
+                            <span className="text-stone-600 font-sans">Delivery Charge:</span>
+                            <span className="font-semibold text-stone-900">৳{delivery}</span>
                           </div>
-                          <div className="flex justify-between pt-2 border-t border-stone-200 text-sm">
-                            <span className="font-bold text-[#022448]">Total / COD:</span>
-                            <span className="font-bold text-[#022448]">৳{total}</span>
+                          {adv > 0 && (
+                            <div className="flex justify-between">
+                              <span className="text-stone-600 font-sans">Advance Paid:</span>
+                              <span className="font-semibold text-stone-900">-৳{adv}</span>
+                            </div>
+                          )}
+                          <div className="flex justify-between pt-2 border-t border-[#e5d39b] text-sm">
+                            <span className="font-bold font-sans text-[#0d5c3f]">Total / COD:</span>
+                            <span className="font-bold text-[#0d5c3f]">৳{total}</span>
                           </div>
-                          <div className="flex justify-between text-emerald-700 font-bold">
-                            <span>Your Estimated Profit:</span>
+                          <div className="flex justify-between text-[#083b28] font-bold">
+                            <span className="font-sans">Your Estimated Profit:</span>
                             <span>৳{estProfit}</span>
                           </div>
                         </div>
@@ -1758,7 +1653,7 @@ export default function App() {
                     <button
                       type="submit"
                       disabled={busy}
-                      className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+                      className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md cursor-pointer"
                     >
                       {busy ? 'Submitting...' : 'Submit Order'}
                     </button>
@@ -1772,8 +1667,8 @@ export default function App() {
               <div className="space-y-6">
                 <div className="flex flex-wrap justify-between items-center gap-3">
                   <div>
-                    <h2 className="text-2xl font-bold text-[#022448]">My Orders ({mySellerOrders.length})</h2>
-                    <p className="text-xs text-stone-500">
+                    <h2 className="text-2xl font-bold text-[#083b28]">My Orders ({mySellerOrders.length})</h2>
+                    <p className="text-xs text-stone-600">
                       Shows all orders placed by you or linked to your listed products.
                     </p>
                   </div>
@@ -1781,30 +1676,30 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setSellerTab('order-entry')}
-                      className="px-4 py-2 bg-[#022448] text-white rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                      className="px-4 py-2.5 bg-[#0d5c3f] hover:bg-[#09442e] text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm cursor-pointer"
                     >
                       <Plus className="w-4 h-4" /> New Manual Order
                     </button>
                   )}
                 </div>
 
-                <div className="bg-white rounded-3xl border border-stone-200 overflow-x-auto shadow-sm">
+                <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
                   {mySellerOrders.length === 0 ? (
-                    <div className="p-12 text-center text-sm text-stone-500">
+                    <div className="p-12 text-center text-sm text-stone-600">
                       No orders assigned to your account yet.
                     </div>
                   ) : (
                     <table className="w-full text-left border-collapse">
                       <thead>
-                        <tr className="bg-stone-50 border-b border-stone-200 text-stone-500 text-[11px] uppercase tracking-wider font-semibold">
-                          <th className="py-3 px-6">Order & Courier</th>
+                        <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-stone-700 text-[11px] uppercase tracking-wider font-bold">
+                          <th className="py-3 px-6">Order &amp; Courier</th>
                           <th className="py-3 px-6">Customer</th>
-                          <th className="py-3 px-6">Total / COD & Profit</th>
+                          <th className="py-3 px-6">Total / COD &amp; Profit</th>
                           <th className="py-3 px-6">Status</th>
                           <th className="py-3 px-6 text-right">Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-stone-200 text-sm">
+                      <tbody className="divide-y divide-[#ece5d5] text-sm">
                         {mySellerOrders.map((order) => {
                           const total = computeOrderTotal(order);
                           const profit = computeOrderProfit(order, products);
@@ -1812,26 +1707,26 @@ export default function App() {
                             <tr
                               key={order.id}
                               onClick={() => setInspectedOrder(order)}
-                              className="hover:bg-stone-50/60 cursor-pointer"
+                              className="hover:bg-[#faf7f0]/70 cursor-pointer"
                             >
                               <td className="py-4 px-6">
-                                <span className="font-bold text-stone-900 block">{shortOrderCode(order.id)}</span>
-                                <span className="text-xs text-[#022448] font-semibold">
+                                <span className="font-bold font-mono text-stone-900 block">{shortOrderCode(order.id)}</span>
+                                <span className="text-xs text-[#0d5c3f] font-semibold">
                                   {order.courier} {order.tracking_id ? `(${order.tracking_id})` : ''}
                                 </span>
                               </td>
                               <td className="py-4 px-6">
                                 <span className="font-semibold text-stone-900 block">{order.customerName}</span>
-                                <span className="text-xs text-stone-500 font-mono">{order.customerPhone || '—'}</span>
+                                <span className="text-xs text-stone-600 font-mono">{order.customerPhone || '—'}</span>
                               </td>
-                              <td className="py-4 px-6 font-mono text-xs">
+                              <td className="py-4 px-6 font-mono tabular-nums text-xs">
                                 <span className="font-bold text-stone-900 block">
                                   Total: ৳{total} | COD: ৳{total}
                                 </span>
-                                <span className="font-bold text-emerald-700 block">Profit: ৳{profit}</span>
+                                <span className="font-bold text-[#0d5c3f] block">Profit: ৳{profit}</span>
                               </td>
                               <td className="py-4 px-6">
-                                <span className={`px-3 py-1 rounded-full text-xs font-semibold ${getOrderStatusBadgeClass(order.status)}`}>
+                                <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${getOrderStatusBadgeClass(order.status)}`}>
                                   {order.status}
                                 </span>
                               </td>
@@ -1839,7 +1734,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => handleSyncOrderTracking(order)}
-                                  className="px-3 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-xs font-semibold text-stone-700 inline-flex items-center gap-1"
+                                  className="px-3 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-xs font-semibold text-stone-900 inline-flex items-center gap-1"
                                 >
                                   <RefreshCw className="w-3.5 h-3.5" /> Sync
                                 </button>
@@ -1858,55 +1753,55 @@ export default function App() {
             {sellerTab === 'wallet' && (
               <div className="space-y-6">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div className="bg-white rounded-3xl border border-stone-200 p-6 shadow-sm">
-                    <span className="text-xs font-semibold text-stone-500 uppercase tracking-wider">Available Balance</span>
-                    <p className="text-3xl font-bold font-mono text-[#022448] mt-2">৳{myWithdrawableBalance}</p>
+                  <div className="bg-white rounded-3xl border border-[#e6dfd0] border-t-4 border-t-[#0d5c3f] p-6 shadow-sm">
+                    <span className="text-xs font-bold text-stone-700 uppercase tracking-wider">Available Balance</span>
+                    <p className="text-3xl font-bold font-mono tabular-nums text-[#0d5c3f] mt-2">৳{myWithdrawableBalance}</p>
                     {myPendingHold > 0 && (
-                      <p className="text-xs text-amber-700 mt-1 font-medium">
+                      <p className="text-xs text-stone-700 mt-1 font-semibold tabular-nums">
                         ৳{myPendingHold} held in pending withdrawal (Wallet total: ৳{currentWallet.available_balance})
                       </p>
                     )}
                   </div>
-                  <div className="bg-white rounded-3xl border border-stone-200 p-6 shadow-sm">
-                    <span className="text-xs font-semibold text-stone-500 uppercase tracking-wider">Pending Profit</span>
-                    <p className="text-3xl font-bold font-mono text-amber-700 mt-2">৳{currentWallet.pending_profit}</p>
-                    <p className="text-xs text-stone-500 mt-1">Moves to Available when orders are Delivered</p>
+                  <div className="bg-white rounded-3xl border border-[#e6dfd0] border-t-4 border-t-[#c9a227] p-6 shadow-sm">
+                    <span className="text-xs font-bold text-stone-700 uppercase tracking-wider">Pending Profit</span>
+                    <p className="text-3xl font-bold font-mono tabular-nums text-stone-900 mt-2">৳{currentWallet.pending_profit}</p>
+                    <p className="text-xs text-stone-600 mt-1">Moves to Available when orders are Delivered</p>
                   </div>
-                  <div className="bg-white rounded-3xl border border-stone-200 p-6 shadow-sm">
-                    <span className="text-xs font-semibold text-stone-500 uppercase tracking-wider">Total Withdrawn</span>
-                    <p className="text-3xl font-bold font-mono text-emerald-700 mt-2">৳{myTotalWithdrawn}</p>
-                    <p className="text-xs text-stone-500 mt-1">Sum of Approved payouts</p>
+                  <div className="bg-white rounded-3xl border border-[#e6dfd0] border-t-4 border-t-[#083b28] p-6 shadow-sm">
+                    <span className="text-xs font-bold text-stone-700 uppercase tracking-wider">Total Withdrawn</span>
+                    <p className="text-3xl font-bold font-mono tabular-nums text-[#083b28] mt-2">৳{myTotalWithdrawn}</p>
+                    <p className="text-xs text-stone-600 mt-1">Sum of Approved payouts</p>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                  <div className="bg-white rounded-3xl border border-stone-200 p-6 shadow-sm space-y-4">
-                    <h3 className="text-lg font-bold text-[#022448]">Request Payout</h3>
+                  <div className="bg-white rounded-3xl border border-[#e6dfd0] p-6 shadow-sm space-y-4">
+                    <h3 className="text-lg font-bold text-[#083b28]">Request Payout</h3>
                     <form onSubmit={handleRequestWithdrawal} className="space-y-3">
                       <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Method</label>
+                        <label className="block text-xs font-semibold text-stone-800 mb-1">Method</label>
                         <select
                           value={wdrMethod}
                           onChange={(e) => setWdrMethod(e.target.value as 'bKash' | 'Nagad')}
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                          className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                         >
                           <option value="bKash">bKash</option>
                           <option value="Nagad">Nagad</option>
                         </select>
                       </div>
                       <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Account Number</label>
+                        <label className="block text-xs font-semibold text-stone-800 mb-1">Account Number</label>
                         <input
                           type="tel"
                           required
                           value={wdrNumber}
                           onChange={(e) => setWdrNumber(e.target.value)}
                           placeholder="01XXXXXXXXX"
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                          className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-semibold text-stone-700 mb-1">Amount (৳)</label>
+                        <label className="block text-xs font-semibold text-stone-800 mb-1">Amount (৳)</label>
                         <input
                           type="number"
                           min={1}
@@ -1915,58 +1810,58 @@ export default function App() {
                           value={wdrAmount}
                           onChange={(e) => setWdrAmount(e.target.value)}
                           placeholder={`Max ৳${myWithdrawableBalance}`}
-                          className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                          className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
                         />
                       </div>
                       <button
                         type="submit"
                         disabled={busy || myWithdrawableBalance <= 0}
-                        className="w-full py-2.5 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl"
+                        className="w-full py-2.5 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-sm cursor-pointer"
                       >
                         Submit Withdrawal Request
                       </button>
                     </form>
                   </div>
 
-                  <div className="lg:col-span-2 bg-white rounded-3xl border border-stone-200 overflow-x-auto shadow-sm">
-                    <div className="px-6 py-4 border-b border-stone-200">
-                      <h3 className="text-base font-bold text-[#022448]">Withdrawal History</h3>
+                  <div className="lg:col-span-2 bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
+                    <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
+                      <h3 className="text-base font-bold text-[#083b28]">Withdrawal History</h3>
                     </div>
                     {myWithdrawals.length === 0 ? (
-                      <div className="p-10 text-center text-sm text-stone-500">
+                      <div className="p-10 text-center text-sm text-stone-600">
                         No withdrawal requests submitted yet.
                       </div>
                     ) : (
                       <table className="w-full text-left border-collapse text-sm">
                         <thead>
-                          <tr className="bg-stone-50 border-b border-stone-200 text-[11px] uppercase text-stone-500">
-                            <th className="py-3 px-6">ID & Date</th>
-                            <th className="py-3 px-6">Method & Number</th>
+                          <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
+                            <th className="py-3 px-6">ID &amp; Date</th>
+                            <th className="py-3 px-6">Method &amp; Number</th>
                             <th className="py-3 px-6">Amount</th>
                             <th className="py-3 px-6">Status</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-stone-200">
+                        <tbody className="divide-y divide-[#ece5d5]">
                           {myWithdrawals.map((w) => (
                             <tr key={w.id}>
                               <td className="py-3.5 px-6">
-                                <span className="font-bold text-stone-900 block">{shortWithdrawalCode(w.id)}</span>
-                                <span className="text-xs text-stone-500">
+                                <span className="font-bold font-mono text-stone-900 block">{shortWithdrawalCode(w.id)}</span>
+                                <span className="text-xs text-stone-600 tabular-nums">
                                   {new Date(w.created_at).toLocaleDateString()}
                                 </span>
                               </td>
-                              <td className="py-3.5 px-6 font-mono text-xs">
+                              <td className="py-3.5 px-6 font-mono text-xs text-stone-800">
                                 {w.method} — {w.number}
                               </td>
-                              <td className="py-3.5 px-6 font-mono font-bold text-stone-900">৳{w.amount}</td>
+                              <td className="py-3.5 px-6 font-mono tabular-nums font-bold text-stone-900">৳{w.amount}</td>
                               <td className="py-3.5 px-6">
                                 <span
-                                  className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
+                                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
                                     w.status === 'Approved'
-                                      ? 'bg-emerald-100 text-emerald-800'
+                                      ? 'bg-emerald-100 text-emerald-900'
                                       : w.status === 'Rejected'
-                                      ? 'bg-rose-100 text-rose-800'
-                                      : 'bg-amber-100 text-amber-900'
+                                      ? 'bg-rose-100 text-rose-900'
+                                      : 'bg-amber-100 text-amber-950'
                                   }`}
                                 >
                                   {w.status}
@@ -1999,14 +1894,14 @@ export default function App() {
 
             {/* SELLER: PROFILE */}
             {sellerTab === 'profile' && (
-              <div className="max-w-xl mx-auto bg-white rounded-3xl border border-stone-200 p-6 sm:p-8 shadow-sm space-y-6">
+              <div className="max-w-xl mx-auto bg-white rounded-3xl border border-[#e6dfd0] p-6 sm:p-8 shadow-sm space-y-6">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-2xl font-bold text-[#022448]">Seller Profile</h2>
-                    <p className="text-xs text-stone-500">{currentUser.email}</p>
+                    <h2 className="text-2xl font-bold text-[#083b28]">Seller Profile</h2>
+                    <p className="text-xs text-stone-600">{currentUser.email}</p>
                   </div>
                   <span
-                    className={`px-3 py-1 rounded-full text-xs font-bold uppercase ${
+                    className={`px-3 py-1 rounded-lg text-xs font-bold uppercase ${
                       currentUser.status === 'approved'
                         ? 'bg-emerald-100 text-emerald-800'
                         : currentUser.status === 'rejected'
@@ -2027,7 +1922,7 @@ export default function App() {
                         required
                         value={profileName}
                         onChange={(e) => setProfileName(e.target.value)}
-                        className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                        className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                       />
                     </div>
                     <div>
@@ -2037,7 +1932,7 @@ export default function App() {
                         value={profileShopName}
                         onChange={(e) => setProfileShopName(e.target.value)}
                         placeholder="Your shop name"
-                        className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                        className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                       />
                     </div>
                   </div>
@@ -2048,7 +1943,7 @@ export default function App() {
                         type="tel"
                         value={profilePhone}
                         onChange={(e) => setProfilePhone(e.target.value)}
-                        className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                        className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
                       />
                     </div>
                     <div>
@@ -2058,7 +1953,7 @@ export default function App() {
                         value={profileAddress}
                         onChange={(e) => setProfileAddress(e.target.value)}
                         placeholder="Area, City"
-                        className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                        className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                       />
                     </div>
                   </div>
@@ -2068,7 +1963,7 @@ export default function App() {
                       <select
                         value={profilePayoutMethod}
                         onChange={(e) => setProfilePayoutMethod(e.target.value as 'bKash' | 'Nagad')}
-                        className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                        className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                       >
                         <option value="bKash">bKash</option>
                         <option value="Nagad">Nagad</option>
@@ -2080,14 +1975,14 @@ export default function App() {
                         type="tel"
                         value={profilePayoutNumber}
                         onChange={(e) => setProfilePayoutNumber(e.target.value)}
-                        className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                        className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
                       />
                     </div>
                   </div>
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+                    className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md cursor-pointer"
                   >
                     {busy ? 'Saving...' : 'Save Profile'}
                   </button>
@@ -2103,62 +1998,65 @@ export default function App() {
         {isAdmin && (
           <div className="space-y-6">
 
-            {/* ADMIN: PRODUCTS */}
+            {/* ADMIN: PRODUCTS (HOME) */}
             {adminTab === 'catalog' && (
-              <div className="space-y-4">
+              <div className="space-y-7">
+                <HeroSection siteSettings={siteSettings} siteContent={siteContent} />
+                <DailySection />
+
                 <div className="flex flex-wrap justify-between items-center gap-3">
                   <div>
-                    <h2 className="text-2xl font-bold text-[#022448]">Products Catalog ({products.length})</h2>
-                    <p className="text-xs text-stone-500">Add, edit, or delete products directly in Supabase.</p>
+                    <h2 className="text-2xl font-bold text-[#083b28]">Products Catalog ({products.length})</h2>
+                    <p className="text-xs text-stone-600">Add, edit, or delete products directly in Supabase.</p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setAddProductModalOpen(true)}
-                    className="px-4 py-2.5 bg-[#022448] text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm"
+                    className="px-4 py-2.5 bg-[#0d5c3f] hover:bg-[#09442e] text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm cursor-pointer"
                   >
                     <Plus className="w-4 h-4" /> Add Product
                   </button>
                 </div>
 
                 {products.length === 0 ? (
-                  <div className="bg-white rounded-3xl border border-stone-200 p-12 text-center text-sm text-stone-500">
-                    No products in Supabase yet. Click <strong>Add Product</strong> to create your first item.
+                  <div className="bg-white rounded-3xl border border-[#e6dfd0] p-12 text-center text-sm text-stone-600 shadow-sm">
+                    No products in Supabase yet. Click <strong className="text-stone-900">Add Product</strong> to create your first item.
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
                     {products.map((product) => {
                       const profit = Math.max(0, Number(product.mrp) - Number(product.price));
                       return (
-                        <div key={product.id} className="bg-white rounded-3xl border border-stone-200 overflow-hidden shadow-sm flex flex-col">
-                          <div className="h-44 bg-stone-100 relative">
+                        <div key={product.id} className="bg-white rounded-3xl border border-[#e6dfd0] overflow-hidden shadow-sm flex flex-col">
+                          <div className="h-44 bg-[#f4efe4] relative">
                             {product.image_url ? (
                               <img src={product.image_url} alt={product.title} className="w-full h-full object-cover" />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center text-stone-400 text-xs">
+                              <div className="w-full h-full flex items-center justify-center text-stone-600 text-xs font-semibold islamic-pattern-light">
                                 No Image
                               </div>
                             )}
-                            <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-white text-[10px] font-bold text-[#022448] shadow-sm">
+                            <span className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-white/95 border border-[#e6dfd0] text-[10px] font-bold text-[#083b28] shadow-xs">
                               {product.status}
                             </span>
                           </div>
                           <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                             <div className="space-y-1">
-                              <span className="text-[10px] font-bold uppercase text-stone-500">
+                              <span className="text-[10px] font-bold uppercase text-stone-700">
                                 {product.category} • {resolveSellerName(product.seller_id)}
                               </span>
-                              <h3 className="text-base font-bold text-[#022448]">{product.title}</h3>
-                              <div className="flex flex-wrap gap-2 pt-2 text-xs font-mono">
-                                <span className="px-2.5 py-1 rounded-lg bg-stone-100 text-stone-800">Reseller: ৳{product.price}</span>
-                                <span className="px-2.5 py-1 rounded-lg bg-stone-100 text-[#022448] font-bold">MRP: ৳{product.mrp}</span>
-                                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 font-bold">Profit: ৳{profit}</span>
+                              <h3 className="text-base font-bold text-[#083b28]">{product.title}</h3>
+                              <div className="flex flex-wrap gap-2 pt-2 text-xs font-mono tabular-nums">
+                                <span className="px-2.5 py-1 rounded-lg bg-[#faf7f0] border border-[#e6dfd0] text-stone-900">Reseller: ৳{product.price}</span>
+                                <span className="px-2.5 py-1 rounded-lg bg-[#faf7f0] border border-[#e6dfd0] text-[#0d5c3f] font-bold">MRP: ৳{product.mrp}</span>
+                                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[#083b28] font-bold">Profit: ৳{profit}</span>
                               </div>
                             </div>
                             <div className="flex gap-2">
                               <button
                                 type="button"
                                 onClick={() => setEditProductModal(product)}
-                                className="flex-1 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-semibold flex items-center justify-center gap-1"
+                                className="flex-1 py-2 rounded-xl bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-900 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
                               >
                                 <Edit3 className="w-3.5 h-3.5" /> Edit
                               </button>
@@ -2178,7 +2076,7 @@ export default function App() {
                                     setBusy(false);
                                   }
                                 }}
-                                className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold"
+                                className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -2194,10 +2092,10 @@ export default function App() {
 
             {/* ADMIN: COURIERS (stored in site_settings key='couriers') */}
             {adminTab === 'couriers' && (
-              <div className="bg-white rounded-3xl border border-stone-200 p-6 sm:p-8 shadow-sm space-y-6 max-w-3xl">
+              <div className="bg-white rounded-3xl border border-[#e6dfd0] p-6 sm:p-8 shadow-sm space-y-6 max-w-3xl">
                 <div>
-                  <h2 className="text-xl font-bold text-[#022448]">Courier API Settings</h2>
-                  <p className="text-xs text-stone-500 mt-1">
+                  <h2 className="text-xl font-bold text-[#083b28]">Courier API Settings</h2>
+                  <p className="text-xs text-stone-600 mt-1">
                     Only Admin manages couriers. Sellers pick from this list. Saved keys stay masked at all times — replace or clear them below and click Save.
                   </p>
                 </div>
@@ -2226,15 +2124,15 @@ export default function App() {
                       return (
                         <div className="space-y-1">
                           <div className="flex items-center justify-between gap-2">
-                            <label className="text-xs font-semibold text-stone-700">{label}</label>
+                            <label className="text-xs font-semibold text-stone-800">{label}</label>
                             <div className="flex items-center gap-2">
                               {hasSaved && !isEditingDraft && (
-                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-emerald-50 text-[#083b28] border border-emerald-200">
                                   Saved (masked)
                                 </span>
                               )}
                               {isEditingDraft && (draft[field] || '') === '' && hasSaved && (
-                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-amber-100 text-amber-950 border border-amber-300">
                                   Will clear on Save
                                 </span>
                               )}
@@ -2260,7 +2158,7 @@ export default function App() {
                                 }));
                               }}
                               placeholder={hasSaved && !isEditingDraft ? SAVED_KEY_MASK : placeholder}
-                              className="flex-1 px-3 py-2 bg-white border border-stone-200 rounded-xl text-xs font-mono"
+                              className="flex-1 px-3 py-2 bg-white border border-[#dfd7c5] rounded-xl text-xs font-mono"
                             />
                             <button
                               type="button"
@@ -2281,7 +2179,7 @@ export default function App() {
                                   [fieldToggleKey]: !prev[fieldToggleKey]
                                 }));
                               }}
-                              className="p-2 rounded-xl bg-white border border-stone-200 text-stone-600 hover:bg-stone-100"
+                              className="p-2 rounded-xl bg-white border border-[#dfd7c5] text-stone-600 hover:bg-[#f4efe4]"
                             >
                               {isRevealed && isEditingDraft ? (
                                 <EyeOff className="w-4 h-4" />
@@ -2305,7 +2203,7 @@ export default function App() {
                                     [fieldToggleKey]: false
                                   }));
                                 }}
-                                className="px-2.5 py-2 rounded-xl bg-white border border-stone-200 hover:bg-stone-100 text-stone-600 text-xs font-semibold"
+                                className="px-2.5 py-2 rounded-xl bg-white border border-[#dfd7c5] hover:bg-[#f4efe4] text-stone-600 text-xs font-semibold"
                               >
                                 Clear
                               </button>
@@ -2316,11 +2214,11 @@ export default function App() {
                     };
 
                     return (
-                      <div key={c.id} className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-3">
+                      <div key={c.id} className="p-4 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0] space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <span className="font-bold text-stone-900 text-sm">{c.name}</span>
-                            <span className="ml-2 text-xs font-mono text-stone-500">Prefix: {c.prefix}</span>
+                            <span className="ml-2 text-xs font-mono text-stone-600">Prefix: {c.prefix}</span>
                           </div>
                           <button
                             type="button"
@@ -2328,14 +2226,14 @@ export default function App() {
                               const next = couriers.filter((item) => item.id !== c.id);
                               saveCouriersToDb(next, `Removed courier ${c.name}.`);
                             }}
-                            className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold"
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold"
                           >
                             Remove
                           </button>
                         </div>
 
                         {spec.mode === 'manual' ? (
-                          <div className="p-3 rounded-xl bg-white border border-stone-200 text-xs text-stone-600">
+                          <div className="p-3 rounded-xl bg-white border border-[#e6dfd0] text-xs text-stone-700">
                             {spec.note}
                           </div>
                         ) : (
@@ -2373,7 +2271,7 @@ export default function App() {
                                     [`${c.id}:secretKey`]: false
                                   }));
                                 }}
-                                className="px-4 py-2 rounded-xl bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white text-xs font-semibold"
+                                className="px-4 py-2 rounded-xl bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white text-xs font-semibold"
                               >
                                 Save {c.name} Settings
                               </button>
@@ -2403,7 +2301,7 @@ export default function App() {
                     setNewCourierPrefix('');
                     saveCouriersToDb(next, `Added courier ${newCourierName.trim()}.`);
                   }}
-                  className="pt-4 border-t border-stone-200 grid grid-cols-1 sm:grid-cols-3 gap-3"
+                  className="pt-4 border-t border-[#ece5d5] grid grid-cols-1 sm:grid-cols-3 gap-3"
                 >
                   <input
                     type="text"
@@ -2411,19 +2309,19 @@ export default function App() {
                     value={newCourierName}
                     onChange={(e) => setNewCourierName(e.target.value)}
                     placeholder="New courier name"
-                    className="px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                    className="px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                   />
                   <input
                     type="text"
                     value={newCourierPrefix}
                     onChange={(e) => setNewCourierPrefix(e.target.value)}
                     placeholder="Tracking prefix (e.g. EC-)"
-                    className="px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                    className="px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
                   />
                   <button
                     type="submit"
                     disabled={busy}
-                    className="py-2.5 bg-[#022448] text-white font-semibold text-sm rounded-xl"
+                    className="py-2.5 bg-[#0d5c3f] hover:bg-[#09442e] text-white font-semibold text-sm rounded-xl"
                   >
                     + Add Courier
                   </button>
@@ -2433,36 +2331,36 @@ export default function App() {
 
             {/* ADMIN: CRAFTING QUEUE */}
             {adminTab === 'queue' && (
-              <div className="bg-white rounded-3xl border border-stone-200 overflow-x-auto shadow-sm">
-                <div className="px-6 py-4 border-b border-stone-200">
-                  <h2 className="text-lg font-bold text-[#022448]">Active Crafting & Dispatch Queue ({activeQueueOrders.length})</h2>
+              <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
+                <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
+                  <h2 className="text-lg font-bold text-[#083b28]">Active Crafting &amp; Dispatch Queue ({activeQueueOrders.length})</h2>
                 </div>
                 {activeQueueOrders.length === 0 ? (
-                  <div className="p-12 text-center text-sm text-stone-500">
+                  <div className="p-12 text-center text-sm text-stone-600">
                     No active orders in the queue right now.
                   </div>
                 ) : (
                   <table className="w-full text-left border-collapse text-sm">
                     <thead>
-                      <tr className="bg-stone-50 border-b border-stone-200 text-[11px] uppercase text-stone-500">
-                        <th className="py-3 px-6">Order & Seller</th>
+                      <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
+                        <th className="py-3 px-6">Order &amp; Seller</th>
                         <th className="py-3 px-6">Customer</th>
-                        <th className="py-3 px-6">Courier & Tracking</th>
+                        <th className="py-3 px-6">Courier &amp; Tracking</th>
                         <th className="py-3 px-6">Update Status</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-stone-200">
+                    <tbody className="divide-y divide-[#ece5d5]">
                       {activeQueueOrders.map((order) => (
-                        <tr key={order.id} className="hover:bg-stone-50/50">
+                        <tr key={order.id} className="hover:bg-[#faf7f0]/60">
                           <td className="py-4 px-6 cursor-pointer" onClick={() => setInspectedOrder(order)}>
-                            <span className="font-bold text-stone-900 block">{shortOrderCode(order.id)}</span>
-                            <span className="text-xs text-stone-500">{resolveOrderSellerName(order)}</span>
+                            <span className="font-bold font-mono text-stone-900 block">{shortOrderCode(order.id)}</span>
+                            <span className="text-xs text-stone-600">{resolveOrderSellerName(order)}</span>
                           </td>
                           <td className="py-4 px-6">
                             <span className="font-semibold text-stone-900 block">{order.customerName}</span>
-                            <span className="text-xs text-stone-500">{order.customerAddress}</span>
+                            <span className="text-xs text-stone-600">{order.customerAddress}</span>
                           </td>
-                          <td className="py-4 px-6 font-mono text-xs">
+                          <td className="py-4 px-6 font-mono text-xs text-stone-800">
                             {order.courier} ({order.tracking_id || '—'})
                           </td>
                           <td className="py-4 px-6">
@@ -2470,7 +2368,7 @@ export default function App() {
                               value={order.status}
                               disabled={busy}
                               onChange={(e) => handleQuickOrderStatusChange(order, e.target.value as OrderStatus)}
-                              className="px-3 py-1.5 bg-stone-50 border border-stone-200 rounded-xl text-xs font-semibold"
+                              className="px-3 py-1.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-xs font-semibold text-stone-900"
                             >
                               {ORDER_STATUSES.map((st) => (
                                 <option key={st} value={st}>{st}</option>
@@ -2490,59 +2388,59 @@ export default function App() {
               <div className="space-y-4">
                 <div className="flex flex-wrap justify-between items-center gap-3">
                   <div>
-                    <h2 className="text-2xl font-bold text-[#022448]">All Orders ({orders.length})</h2>
-                    <p className="text-xs text-stone-500">Every edit saves directly to Supabase and syncs seller wallet profit.</p>
+                    <h2 className="text-2xl font-bold text-[#083b28]">All Orders ({orders.length})</h2>
+                    <p className="text-xs text-stone-600">Every edit saves directly to Supabase and syncs seller wallet profit.</p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setCreateOrderModalOpen(true)}
-                    className="px-4 py-2.5 bg-[#022448] text-white rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                    className="px-4 py-2.5 bg-[#0d5c3f] hover:bg-[#09442e] text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm cursor-pointer"
                   >
                     <Plus className="w-4 h-4" /> Create Order
                   </button>
                 </div>
 
-                <div className="bg-white rounded-3xl border border-stone-200 overflow-x-auto shadow-sm">
+                <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
                   {orders.length === 0 ? (
-                    <div className="p-12 text-center text-sm text-stone-500">
+                    <div className="p-12 text-center text-sm text-stone-600">
                       No orders in Supabase yet.
                     </div>
                   ) : (
                     <table className="w-full text-left border-collapse text-sm">
                       <thead>
-                        <tr className="bg-stone-50 border-b border-stone-200 text-[11px] uppercase text-stone-500">
-                          <th className="py-3 px-6">Order & Seller</th>
+                        <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
+                          <th className="py-3 px-6">Order &amp; Seller</th>
                           <th className="py-3 px-6">Customer</th>
-                          <th className="py-3 px-6">Total / COD & Profit</th>
+                          <th className="py-3 px-6">Total / COD &amp; Profit</th>
                           <th className="py-3 px-6">Status</th>
                           <th className="py-3 px-6 text-right">Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-stone-200">
+                      <tbody className="divide-y divide-[#ece5d5]">
                         {orders.map((order) => {
                           const total = computeOrderTotal(order);
                           const profit = computeOrderProfit(order, products);
                           return (
-                            <tr key={order.id} className="hover:bg-stone-50/50">
+                            <tr key={order.id} className="hover:bg-[#faf7f0]/60">
                               <td className="py-4 px-6 cursor-pointer" onClick={() => setInspectedOrder(order)}>
-                                <span className="font-bold text-stone-900 block">{shortOrderCode(order.id)}</span>
-                                <span className="text-xs text-[#022448] font-semibold block">
+                                <span className="font-bold font-mono text-stone-900 block">{shortOrderCode(order.id)}</span>
+                                <span className="text-xs text-[#0d5c3f] font-semibold block">
                                   {order.courier} ({order.tracking_id || '—'})
                                 </span>
-                                <span className="text-[11px] text-stone-500">Seller: {resolveOrderSellerName(order)}</span>
+                                <span className="text-[11px] text-stone-600">Seller: {resolveOrderSellerName(order)}</span>
                               </td>
                               <td className="py-4 px-6">
                                 <span className="font-semibold text-stone-900 block">{order.customerName}</span>
-                                <span className="text-xs text-stone-500 font-mono">{order.customerPhone || '—'}</span>
+                                <span className="text-xs text-stone-600 font-mono">{order.customerPhone || '—'}</span>
                               </td>
-                              <td className="py-4 px-6 font-mono text-xs">
+                              <td className="py-4 px-6 font-mono tabular-nums text-xs">
                                 <span className="font-bold text-stone-900 block">
                                   Total: ৳{total} | COD: ৳{total}
                                 </span>
-                                <span className="font-bold text-emerald-700 block">Profit: ৳{profit}</span>
+                                <span className="font-bold text-[#0d5c3f] block">Profit: ৳{profit}</span>
                               </td>
                               <td className="py-4 px-6">
-                                <span className={`px-3 py-1 rounded-full text-xs font-semibold ${getOrderStatusBadgeClass(order.status)}`}>
+                                <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${getOrderStatusBadgeClass(order.status)}`}>
                                   {order.status}
                                 </span>
                               </td>
@@ -2551,7 +2449,7 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() => setEditOrderModal(order)}
-                                    className="px-3 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-xs font-semibold text-stone-800"
+                                    className="px-3 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-xs font-semibold text-stone-900"
                                   >
                                     Edit
                                   </button>
@@ -2571,7 +2469,7 @@ export default function App() {
                                         setBusy(false);
                                       }
                                     }}
-                                    className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700"
+                                    className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -2589,36 +2487,36 @@ export default function App() {
 
             {/* ADMIN: RESELLER APPLICATIONS */}
             {adminTab === 'resellers' && (
-              <div className="bg-white rounded-3xl border border-stone-200 overflow-x-auto shadow-sm">
-                <div className="px-6 py-4 border-b border-stone-200">
-                  <h2 className="text-lg font-bold text-[#022448]">Pending Seller Applications ({pendingSellers.length})</h2>
+              <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
+                <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
+                  <h2 className="text-lg font-bold text-[#083b28]">Pending Seller Applications ({pendingSellers.length})</h2>
                 </div>
                 {pendingSellers.length === 0 ? (
-                  <div className="p-12 text-center text-sm text-stone-500">
+                  <div className="p-12 text-center text-sm text-stone-600">
                     No pending seller applications right now.
                   </div>
                 ) : (
                   <table className="w-full text-left border-collapse text-sm">
                     <thead>
-                      <tr className="bg-stone-50 border-b border-stone-200 text-[11px] uppercase text-stone-500">
+                      <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
                         <th className="py-3 px-6">Seller</th>
-                        <th className="py-3 px-6">Shop & Phone</th>
+                        <th className="py-3 px-6">Shop &amp; Phone</th>
                         <th className="py-3 px-6">Applied</th>
                         <th className="py-3 px-6 text-right">Action</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-stone-200">
+                    <tbody className="divide-y divide-[#ece5d5]">
                       {pendingSellers.map((seller) => (
                         <tr key={seller.id}>
                           <td className="py-4 px-6">
                             <span className="font-bold text-stone-900 block">{seller.name}</span>
-                            <span className="text-xs text-stone-500">{seller.email}</span>
+                            <span className="text-xs text-stone-600">{seller.email}</span>
                           </td>
                           <td className="py-4 px-6">
-                            <span className="font-semibold text-stone-800 block">{seller.shop_name || '—'}</span>
-                            <span className="text-xs font-mono text-stone-500">{seller.phone || '—'}</span>
+                            <span className="font-semibold text-stone-900 block">{seller.shop_name || '—'}</span>
+                            <span className="text-xs font-mono text-stone-600">{seller.phone || '—'}</span>
                           </td>
-                          <td className="py-4 px-6 text-xs text-stone-500">
+                          <td className="py-4 px-6 text-xs text-stone-600 tabular-nums">
                             {new Date(seller.created_at).toLocaleDateString()}
                           </td>
                           <td className="py-4 px-6 text-right">
@@ -2627,7 +2525,7 @@ export default function App() {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => handleSellerApproval(seller, 'approved')}
-                                className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                                className="px-3.5 py-1.5 rounded-xl bg-[#0d5c3f] hover:bg-[#09442e] text-white text-xs font-semibold"
                               >
                                 Approve
                               </button>
@@ -2635,7 +2533,7 @@ export default function App() {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => handleSellerApproval(seller, 'rejected')}
-                                className="px-3.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold"
+                                className="px-3.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold"
                               >
                                 Reject
                               </button>
@@ -2652,48 +2550,48 @@ export default function App() {
             {/* ADMIN: PAYOUTS & SELLER WALLETS */}
             {adminTab === 'payouts' && (
               <div className="space-y-6">
-                <div className="bg-white rounded-3xl border border-stone-200 overflow-x-auto shadow-sm">
-                  <div className="px-6 py-4 border-b border-stone-200">
-                    <h2 className="text-lg font-bold text-[#022448]">Withdrawal Requests ({withdrawals.length})</h2>
+                <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
+                  <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
+                    <h2 className="text-lg font-bold text-[#083b28]">Withdrawal Requests ({withdrawals.length})</h2>
                   </div>
                   {withdrawals.length === 0 ? (
-                    <div className="p-10 text-center text-sm text-stone-500">No withdrawal requests yet.</div>
+                    <div className="p-10 text-center text-sm text-stone-600">No withdrawal requests yet.</div>
                   ) : (
                     <table className="w-full text-left border-collapse text-sm">
                       <thead>
-                        <tr className="bg-stone-50 border-b border-stone-200 text-[11px] uppercase text-stone-500">
-                          <th className="py-3 px-6">ID & Date</th>
+                        <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
+                          <th className="py-3 px-6">ID &amp; Date</th>
                           <th className="py-3 px-6">Seller</th>
-                          <th className="py-3 px-6">Method & Number</th>
+                          <th className="py-3 px-6">Method &amp; Number</th>
                           <th className="py-3 px-6">Amount</th>
                           <th className="py-3 px-6">Status</th>
                           <th className="py-3 px-6 text-right">Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-stone-200">
+                      <tbody className="divide-y divide-[#ece5d5]">
                         {withdrawals.map((wdr) => (
                           <tr key={wdr.id}>
                             <td className="py-4 px-6">
-                              <span className="font-bold text-stone-900 block">{shortWithdrawalCode(wdr.id)}</span>
-                              <span className="text-xs text-stone-500">
+                              <span className="font-bold font-mono text-stone-900 block">{shortWithdrawalCode(wdr.id)}</span>
+                              <span className="text-xs text-stone-600 tabular-nums">
                                 {new Date(wdr.created_at).toLocaleDateString()}
                               </span>
                             </td>
                             <td className="py-4 px-6 font-semibold text-stone-900">
                               {resolveSellerName(wdr.user_id)}
                             </td>
-                            <td className="py-4 px-6 font-mono text-xs">
+                            <td className="py-4 px-6 font-mono text-xs text-stone-800">
                               {wdr.method} — {wdr.number}
                             </td>
-                            <td className="py-4 px-6 font-mono font-bold text-stone-900">৳{wdr.amount}</td>
+                            <td className="py-4 px-6 font-mono tabular-nums font-bold text-stone-900">৳{wdr.amount}</td>
                             <td className="py-4 px-6">
                               <span
-                                className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
+                                className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
                                   wdr.status === 'Approved'
-                                    ? 'bg-emerald-100 text-emerald-800'
+                                    ? 'bg-emerald-100 text-emerald-900'
                                     : wdr.status === 'Rejected'
-                                    ? 'bg-rose-100 text-rose-800'
-                                    : 'bg-amber-100 text-amber-900'
+                                    ? 'bg-rose-100 text-rose-900'
+                                    : 'bg-amber-100 text-amber-950'
                                 }`}
                               >
                                 {wdr.status}
@@ -2707,7 +2605,7 @@ export default function App() {
                                       type="button"
                                       disabled={busy}
                                       onClick={() => handleApproveWithdrawal(wdr)}
-                                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                                      className="px-3 py-1.5 rounded-lg bg-[#0d5c3f] hover:bg-[#09442e] text-white text-xs font-semibold"
                                     >
                                       Approve
                                     </button>
@@ -2715,7 +2613,7 @@ export default function App() {
                                       type="button"
                                       disabled={busy}
                                       onClick={() => handleRejectWithdrawal(wdr)}
-                                      className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold"
+                                      className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold"
                                     >
                                       Reject
                                     </button>
@@ -2724,7 +2622,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => setEditWithdrawalModal(wdr)}
-                                  className="px-3 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-semibold"
+                                  className="px-3 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-900 text-xs font-semibold"
                                 >
                                   Edit
                                 </button>
@@ -2737,16 +2635,16 @@ export default function App() {
                   )}
                 </div>
 
-                <div className="bg-white rounded-3xl border border-stone-200 overflow-x-auto shadow-sm">
-                  <div className="px-6 py-4 border-b border-stone-200">
-                    <h2 className="text-lg font-bold text-[#022448]">Seller Wallet Balances</h2>
+                <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
+                  <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
+                    <h2 className="text-lg font-bold text-[#083b28]">Seller Wallet Balances</h2>
                   </div>
                   {sellers.length === 0 ? (
-                    <div className="p-10 text-center text-sm text-stone-500">No seller accounts yet.</div>
+                    <div className="p-10 text-center text-sm text-stone-600">No seller accounts yet.</div>
                   ) : (
                     <table className="w-full text-left border-collapse text-sm">
                       <thead>
-                        <tr className="bg-stone-50 border-b border-stone-200 text-[11px] uppercase text-stone-500">
+                        <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
                           <th className="py-3 px-6">Seller</th>
                           <th className="py-3 px-6">Available</th>
                           <th className="py-3 px-6">Pending Profit</th>
@@ -2754,7 +2652,7 @@ export default function App() {
                           <th className="py-3 px-6 text-right">Adjust</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-stone-200">
+                      <tbody className="divide-y divide-[#ece5d5]">
                         {sellers.map((seller) => {
                           const w = wallets.find((item) => item.user_id === seller.id) || {
                             user_id: seller.id,
@@ -2766,16 +2664,16 @@ export default function App() {
                             <tr key={seller.id}>
                               <td className="py-4 px-6">
                                 <span className="font-bold text-stone-900 block">{seller.name}</span>
-                                <span className="text-xs text-stone-500">{seller.shop_name || seller.email}</span>
+                                <span className="text-xs text-stone-600">{seller.shop_name || seller.email}</span>
                               </td>
-                              <td className="py-4 px-6 font-mono font-bold text-[#022448]">৳{w.available_balance}</td>
-                              <td className="py-4 px-6 font-mono font-bold text-amber-700">৳{w.pending_profit}</td>
-                              <td className="py-4 px-6 font-mono font-bold text-emerald-700">৳{withdrawn}</td>
+                              <td className="py-4 px-6 font-mono tabular-nums font-bold text-[#0d5c3f]">৳{w.available_balance}</td>
+                              <td className="py-4 px-6 font-mono tabular-nums font-bold text-stone-900">৳{w.pending_profit}</td>
+                              <td className="py-4 px-6 font-mono tabular-nums font-bold text-[#083b28]">৳{withdrawn}</td>
                               <td className="py-4 px-6 text-right">
                                 <button
                                   type="button"
                                   onClick={() => setAdjustWalletProfile(seller)}
-                                  className="px-3 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-xs font-semibold text-stone-800"
+                                  className="px-3 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-xs font-semibold text-stone-900"
                                 >
                                   Adjust
                                 </button>
@@ -2792,44 +2690,44 @@ export default function App() {
 
             {/* ADMIN: USERS */}
             {adminTab === 'users' && (
-              <div className="bg-white rounded-3xl border border-stone-200 overflow-x-auto shadow-sm">
-                <div className="px-6 py-4 border-b border-stone-200">
-                  <h2 className="text-lg font-bold text-[#022448]">Users & Seller Profiles ({profiles.length})</h2>
+              <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
+                <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
+                  <h2 className="text-lg font-bold text-[#083b28]">Users &amp; Seller Profiles ({profiles.length})</h2>
                 </div>
                 {profiles.length === 0 ? (
-                  <div className="p-10 text-center text-sm text-stone-500">No profiles found.</div>
+                  <div className="p-10 text-center text-sm text-stone-600">No profiles found.</div>
                 ) : (
                   <table className="w-full text-left border-collapse text-sm">
                     <thead>
-                      <tr className="bg-stone-50 border-b border-stone-200 text-[11px] uppercase text-stone-500">
-                        <th className="py-3 px-6">Name & Email</th>
-                        <th className="py-3 px-6">Shop & Phone</th>
-                        <th className="py-3 px-6">Role & Status</th>
+                      <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
+                        <th className="py-3 px-6">Name &amp; Email</th>
+                        <th className="py-3 px-6">Shop &amp; Phone</th>
+                        <th className="py-3 px-6">Role &amp; Status</th>
                         <th className="py-3 px-6 text-right">Edit</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-stone-200">
+                    <tbody className="divide-y divide-[#ece5d5]">
                       {profiles.map((p) => (
                         <tr key={p.id}>
                           <td className="py-4 px-6">
                             <span className="font-bold text-stone-900 block">{p.name}</span>
-                            <span className="text-xs text-stone-500">{p.email}</span>
+                            <span className="text-xs text-stone-600">{p.email}</span>
                           </td>
                           <td className="py-4 px-6">
-                            <span className="text-stone-800 block">{p.shop_name || '—'}</span>
-                            <span className="text-xs font-mono text-stone-500">{p.phone || '—'}</span>
+                            <span className="text-stone-900 block">{p.shop_name || '—'}</span>
+                            <span className="text-xs font-mono text-stone-600">{p.phone || '—'}</span>
                           </td>
                           <td className="py-4 px-6">
-                            <span className="px-2.5 py-1 rounded-full bg-stone-100 text-stone-800 text-xs font-bold uppercase mr-1.5">
+                            <span className="px-2.5 py-1 rounded-lg bg-[#f4efe4] text-stone-900 text-xs font-bold uppercase mr-1.5">
                               {p.role}
                             </span>
                             <span
-                              className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
+                              className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
                                 p.status === 'approved'
-                                  ? 'bg-emerald-100 text-emerald-800'
+                                  ? 'bg-emerald-100 text-emerald-900'
                                   : p.status === 'rejected'
-                                  ? 'bg-rose-100 text-rose-800'
-                                  : 'bg-amber-100 text-amber-900'
+                                  ? 'bg-rose-100 text-rose-900'
+                                  : 'bg-amber-100 text-amber-950'
                               }`}
                             >
                               {p.status}
@@ -2839,7 +2737,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => setEditProfileModal(p)}
-                              className="px-3 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-xs font-semibold text-stone-800"
+                              className="px-3 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-xs font-semibold text-stone-900"
                             >
                               Edit Profile
                             </button>
@@ -2870,12 +2768,21 @@ export default function App() {
 
             {/* ADMIN: SITE CONTENT */}
             {adminTab === 'content' && (
-              <div className="bg-white rounded-3xl border border-stone-200 p-6 sm:p-8 shadow-sm max-w-2xl space-y-6">
-                <div>
-                  <h2 className="text-xl font-bold text-[#022448]">Site Content & Delivery Charges</h2>
-                  <p className="text-xs text-stone-500 mt-1">
-                    Edit hero text, announcement banner, categories, delivery fees, and contact info. Saved to Supabase site_settings.
-                  </p>
+              <div className="bg-white rounded-3xl border border-[#e6dfd0] p-6 sm:p-8 shadow-sm max-w-2xl space-y-6">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-xl font-bold text-[#083b28]">Site Content &amp; Delivery Charges</h2>
+                    <p className="text-xs text-stone-600 mt-1">
+                      Edit hero subtitle, announcement banner, categories, delivery fees, and contact info. Saved to Supabase site_settings.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAdminTab('settings')}
+                    className="px-3 py-1.5 rounded-xl bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-900 text-xs font-semibold shrink-0"
+                  >
+                    Back to Settings
+                  </button>
                 </div>
 
                 <form onSubmit={handleSaveSiteContent} className="space-y-4">
@@ -2885,7 +2792,7 @@ export default function App() {
                       type="text"
                       value={siteContent.heroTitle}
                       onChange={(e) => setSiteContent({ ...siteContent, heroTitle: e.target.value })}
-                      className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-semibold"
+                      className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-semibold"
                     />
                   </div>
                   <div>
@@ -2894,7 +2801,7 @@ export default function App() {
                       rows={2}
                       value={siteContent.heroSubtitle}
                       onChange={(e) => setSiteContent({ ...siteContent, heroSubtitle: e.target.value })}
-                      className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                      className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                     />
                   </div>
                   <div>
@@ -2903,8 +2810,8 @@ export default function App() {
                       type="text"
                       value={siteContent.announcementBanner}
                       onChange={(e) => setSiteContent({ ...siteContent, announcementBanner: e.target.value })}
-                      placeholder="Optional notice shown on Seller Catalog"
-                      className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                      placeholder="Optional notice shown inside the Hero banner"
+                      className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                     />
                   </div>
                   <div>
@@ -2921,7 +2828,7 @@ export default function App() {
                             .filter(Boolean)
                         })
                       }
-                      className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                      className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-4">
@@ -2934,7 +2841,7 @@ export default function App() {
                         onChange={(e) =>
                           setSiteContent({ ...siteContent, insideDhakaCost: Math.max(0, Number(e.target.value) || 0) })
                         }
-                        className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                        className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
                       />
                     </div>
                     <div>
@@ -2946,7 +2853,7 @@ export default function App() {
                         onChange={(e) =>
                           setSiteContent({ ...siteContent, outsideDhakaCost: Math.max(0, Number(e.target.value) || 0) })
                         }
-                        className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                        className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
                       />
                     </div>
                   </div>
@@ -2957,7 +2864,7 @@ export default function App() {
                         type="email"
                         value={siteContent.contactEmail}
                         onChange={(e) => setSiteContent({ ...siteContent, contactEmail: e.target.value })}
-                        className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                        className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                       />
                     </div>
                     <div>
@@ -2966,7 +2873,7 @@ export default function App() {
                         type="text"
                         value={siteContent.supportPhone}
                         onChange={(e) => setSiteContent({ ...siteContent, supportPhone: e.target.value })}
-                        className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
+                        className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
                       />
                     </div>
                     <div>
@@ -2975,14 +2882,14 @@ export default function App() {
                         type="text"
                         value={siteContent.contactAddress}
                         onChange={(e) => setSiteContent({ ...siteContent, contactAddress: e.target.value })}
-                        className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
+                        className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                       />
                     </div>
                   </div>
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+                    className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
                   >
                     {busy ? 'Saving...' : 'Save Site Content'}
                   </button>
@@ -2992,69 +2899,136 @@ export default function App() {
 
             {/* ADMIN: SITE SETTINGS */}
             {adminTab === 'settings' && (
-              <div className="bg-white rounded-3xl border border-stone-200 p-6 sm:p-8 shadow-sm max-w-xl space-y-6">
+              <div className="bg-white rounded-3xl border border-[#e6dfd0] p-6 sm:p-8 shadow-sm max-w-2xl space-y-6">
                 <div>
-                  <h2 className="text-xl font-bold text-[#022448]">Site Settings & Branding</h2>
-                  <p className="text-xs text-stone-500 mt-1">
-                    Updates <code className="font-mono">site_name</code> and <code className="font-mono">logo</code> directly in the Supabase <code className="font-mono">site_settings</code> table.
+                  <h2 className="text-xl font-bold text-[#083b28]">Site Settings &amp; Branding</h2>
+                  <p className="text-xs text-stone-600 mt-1">
+                    Manage branding, Hero Banner image, and Cloudinary unsigned image upload settings in Supabase <code className="font-mono text-stone-900">site_settings</code>.
                   </p>
                 </div>
 
-                <button type="button" onClick={() => setAdminTab('content')} className="w-full text-left px-4 py-3 bg-[#022448] text-white rounded-xl text-sm font-bold">Edit Site Content & Delivery Charges</button><form onSubmit={handleSaveSiteSettings} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">Website Name</label>
-                    <input
-                      type="text"
-                      required
-                      value={siteSettings.siteName}
-                      onChange={(e) => setSiteSettings({ ...siteSettings, siteName: e.target.value })}
-                      className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-semibold"
-                    />
+                <button
+                  type="button"
+                  onClick={() => setAdminTab('content')}
+                  className="w-full text-left px-4 py-3 bg-[#faf7f0] hover:bg-[#f2ecdd] border border-[#c9a227]/70 text-[#083b28] rounded-xl text-sm font-bold flex items-center justify-between cursor-pointer"
+                >
+                  <span>Edit Site Content &amp; Delivery Charges</span>
+                  <span className="text-xs font-bold text-[#0d5c3f]">Open →</span>
+                </button>
+
+                <form onSubmit={handleSaveSiteSettings} className="space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-800 mb-1">Website Name</label>
+                      <input
+                        type="text"
+                        required
+                        value={siteSettings.siteName}
+                        onChange={(e) => setSiteSettings({ ...siteSettings, siteName: e.target.value })}
+                        className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-800 mb-1">Tagline</label>
+                      <input
+                        type="text"
+                        value={siteSettings.tagline}
+                        onChange={(e) => setSiteSettings({ ...siteSettings, tagline: e.target.value })}
+                        className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">Tagline</label>
-                    <input
-                      type="text"
-                      value={siteSettings.tagline}
-                      onChange={(e) => setSiteSettings({ ...siteSettings, tagline: e.target.value })}
-                      className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">Logo URL</label>
-                    <input
-                      type="text"
-                      value={siteSettings.logoUrl}
-                      onChange={(e) => setSiteSettings({ ...siteSettings, logoUrl: e.target.value })}
-                      placeholder="https://example.com/logo.png"
-                      className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">Or Upload Logo Image</label>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        const reader = new FileReader();
-                        reader.onload = (ev) => {
-                          const dataUrl = String(ev.target?.result || '');
-                          if (dataUrl.startsWith('data:image/')) {
-                            setSiteSettings((prev) => ({ ...prev, logoUrl: dataUrl }));
-                            showToast('Logo ready — click Save Site Settings to store in Supabase.');
+
+                  <div className="space-y-3 pt-2 border-t border-[#ece5d5]">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#083b28]">
+                      Cloudinary Image Uploads (Unsigned)
+                    </h3>
+                    <p className="text-xs text-stone-600 leading-relaxed">
+                      Enter your free Cloudinary Cloud Name and Unsigned Upload Preset below to enable direct image uploads for products and the hero banner. Never enter API secrets here.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-stone-700 mb-1">
+                          Cloudinary Cloud Name
+                        </label>
+                        <input
+                          type="text"
+                          value={siteSettings.cloudinaryCloudName}
+                          onChange={(e) =>
+                            setSiteSettings({ ...siteSettings, cloudinaryCloudName: e.target.value })
                           }
-                        };
-                        reader.readAsDataURL(file);
-                      }}
-                      className="w-full px-3 py-2 bg-stone-50 border border-stone-200 rounded-xl text-xs"
+                          placeholder="e.g. your-cloud-name"
+                          className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-stone-700 mb-1">
+                          Cloudinary Upload Preset (Unsigned)
+                        </label>
+                        <input
+                          type="text"
+                          value={siteSettings.cloudinaryUploadPreset}
+                          onChange={(e) =>
+                            setSiteSettings({ ...siteSettings, cloudinaryUploadPreset: e.target.value })
+                          }
+                          placeholder="e.g. unsigned_preset"
+                          className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-[#ece5d5]">
+                    <ImageUpload
+                      label="Hero Banner Image"
+                      value={siteSettings.heroBannerUrl}
+                      onChange={(url) => setSiteSettings((prev) => ({ ...prev, heroBannerUrl: url }))}
+                      cloudName={siteSettings.cloudinaryCloudName}
+                      uploadPreset={siteSettings.cloudinaryUploadPreset}
+                      helperText="Shown at the top of the Home/Catalog page for both Sellers and Admin. Leave empty to use the deep-green & gold geometric banner."
+                      previewHeightClass="h-44"
+                      disabled={busy}
                     />
                   </div>
+
+                  <div className="space-y-3 pt-2 border-t border-[#ece5d5]">
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">Logo URL (Optional)</label>
+                      <input
+                        type="text"
+                        value={siteSettings.logoUrl}
+                        onChange={(e) => setSiteSettings({ ...siteSettings, logoUrl: e.target.value })}
+                        placeholder="https://example.com/logo.png"
+                        className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">Or Upload Logo Image</label>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = (ev) => {
+                            const dataUrl = String(ev.target?.result || '');
+                            if (dataUrl.startsWith('data:image/')) {
+                              setSiteSettings((prev) => ({ ...prev, logoUrl: dataUrl }));
+                              showToast('Logo ready — click Save Site Settings to store in Supabase.');
+                            }
+                          };
+                          reader.readAsDataURL(file);
+                        }}
+                        className="w-full px-3 py-2 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-xs"
+                      />
+                    </div>
+                  </div>
+
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full py-3 bg-[#022448] hover:bg-[#021c38] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
+                    className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md cursor-pointer"
                   >
                     {busy ? 'Saving...' : 'Save Site Settings'}
                   </button>
@@ -3063,7 +3037,8 @@ export default function App() {
             )}
           </div>
         )}
-      </main>
+        </main>
+      </div>
 
       {/* MODALS */}
       {selectedProduct && (
@@ -3121,6 +3096,8 @@ export default function App() {
           mode="add"
           categories={siteContent.categories}
           sellers={sellers}
+          cloudinaryCloudName={siteSettings.cloudinaryCloudName}
+          cloudinaryUploadPreset={siteSettings.cloudinaryUploadPreset}
           busy={busy}
           onClose={() => setAddProductModalOpen(false)}
           onSave={async (data) => {
@@ -3151,6 +3128,8 @@ export default function App() {
           initial={editProductModal}
           categories={siteContent.categories}
           sellers={sellers}
+          cloudinaryCloudName={siteSettings.cloudinaryCloudName}
+          cloudinaryUploadPreset={siteSettings.cloudinaryUploadPreset}
           busy={busy}
           onClose={() => setEditProductModal(null)}
           onSave={async (data) => {

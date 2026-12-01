@@ -28,7 +28,7 @@ import {
   shortOrderCode,
   shortWithdrawalCode
 } from '../lib/db';
-import { ImageUpload } from './ImageUpload';
+import { ImageUpload } from './ImageUpload'; import { generateBengaliCaptions } from '../lib/captions';
 
 const TIMELINE_STAGES: OrderStatus[] = [
   'Order Received',
@@ -58,7 +58,7 @@ export function ProductDetailsModal({
   onOrderProduct: (product: Product) => void;
   onMessageAboutProduct: (product: Product) => void;
 }) {
-  const profit = Math.max(0, Number(product.mrp) - Number(product.price));
+  const profit = Math.max(0, Number(product.mrp) - Number(product.price)); const [aiCaptions, setAiCaptions] = useState<string[]>([]); const [captionsLoading, setCaptionsLoading] = useState(false);
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-[#e6dfd0] space-y-5 max-h-[90vh] overflow-y-auto">
@@ -101,7 +101,7 @@ export function ProductDetailsModal({
         {product.description && (
           <div className="space-y-1">
             <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">Description</h4>
-            <p className="text-sm text-stone-800 whitespace-pre-wrap leading-relaxed">{product.description}</p>
+            <p className="text-sm text-stone-800 whitespace-pre-wrap leading-relaxed">{product.description}</p>{!isAdmin && (<div className="mt-4 rounded-2xl border border-[#e6dfd0] bg-[#faf7f0] p-4"><div className="flex items-center justify-between gap-2"><h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">AI Captions (Bengali)</h4><button type="button" disabled={captionsLoading} onClick={async () => { setCaptionsLoading(true); try { const list = await generateBengaliCaptions(product.title, product.description || ''); setAiCaptions(list); } finally { setCaptionsLoading(false); } }} className="px-2.5 py-1.5 rounded-lg bg-[#0d5c3f] text-white text-xs font-semibold disabled:opacity-60">{captionsLoading ? 'Writing...' : aiCaptions.length > 0 ? 'Regenerate' : 'Generate Captions'}</button></div><p className="mt-1 text-[11px] text-stone-500">Written from this product's own details only — no price, no invented details.</p>{aiCaptions.length > 0 && (<div className="mt-3 space-y-2">{aiCaptions.map((c, i) => (<div key={i} className="rounded-xl border border-[#e6dfd0] bg-white p-3"><p className="text-sm leading-relaxed text-stone-800 whitespace-pre-line">{c}</p><button type="button" onClick={() => onCopyCaption(c)} className="mt-2 px-2.5 py-1 rounded-lg bg-[#f4efe4] border border-[#e6dfd0] text-xs font-semibold text-stone-700 inline-flex items-center gap-1 hover:bg-[#ebe3d2]"><Copy className="w-3.5 h-3.5" /> Copy caption {i + 1}</button></div>))}</div>)}</div>)}
           </div>
         )}
 
@@ -150,19 +150,19 @@ export function OrderInspectionModal({
   sellerName,
   onClose,
   onSyncTracking,
-  onMessageOrder
+  onMessageOrder, onBookCourier, isAdmin
 }: {
   order: Order;
   products: Product[];
   sellerName: string;
   onClose: () => void;
   onSyncTracking: (order: Order) => void;
-  onMessageOrder: (order: Order) => void;
+  onMessageOrder: (order: Order) => void; onBookCourier?: (order: Order) => Promise<boolean>; isAdmin?: boolean;
 }) {
   const computedTotal = computeOrderTotal(order);
   const profit = computeOrderProfit(order, products);
   const stageIndex = TIMELINE_STAGES.indexOf(order.status);
-  const isTerminalNegative = order.status === 'Cancelled' || order.status === 'Returned';
+  const isTerminalNegative = order.status === 'Cancelled' || order.status === 'Returned'; const [bookingCourier, setBookingCourier] = useState(false);
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
@@ -265,6 +265,7 @@ export function OrderInspectionModal({
           >
             <MessageCircle className="w-3.5 h-3.5" /> Message about Order
           </button>
+          {isAdmin && !order.tracking_id && order.courier.toLowerCase().includes('steadfast') && onBookCourier && (<button type="button" disabled={bookingCourier} onClick={async () => { setBookingCourier(true); try { await onBookCourier(order); } finally { setBookingCourier(false); } }} className="px-4 py-2 rounded-xl bg-[#c9a227] hover:bg-[#b08d1f] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"><Truck className="w-3.5 h-3.5" />{bookingCourier ? 'Booking...' : 'Book with Steadfast'}</button>)}
           <button
             type="button"
             onClick={() => onSyncTracking(order)}
@@ -313,7 +314,6 @@ export function ProductEditorModal({
 }) {
   const [title, setTitle] = useState(initial?.title || '');
   const [category, setCategory] = useState(initial?.category || categories[0] || 'Miniature Bookshelves');
-  const [condition, setCondition] = useState(initial?.condition || 'Handmade');
   const [price, setPrice] = useState(initial ? String(initial.price) : '1250');
   const [mrp, setMrp] = useState(initial ? String(initial.mrp) : '1850');
   const [status, setStatus] = useState(initial?.status || 'In Stock');
@@ -330,7 +330,7 @@ export function ProductEditorModal({
       id: initial?.id,
       title: title.trim(),
       category,
-      condition,
+      condition: initial?.condition || 'Handmade',
       price: Math.max(0, Number(price) || 0),
       mrp: Math.max(0, Number(mrp) || 0),
       status,
@@ -424,19 +424,6 @@ export function ProductEditorModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-1">Condition</label>
-              <select
-                value={condition}
-                onChange={(e) => setCondition(e.target.value)}
-                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
-              >
-                <option value="Handmade">Handmade</option>
-                <option value="New">New</option>
-                <option value="Custom">Custom</option>
-              </select>
-            </div>
             <div>
               <label className="block text-xs font-semibold text-stone-700 mb-1">Assigned Seller (Optional)</label>
               <select
@@ -450,8 +437,7 @@ export function ProductEditorModal({
                 ))}
               </select>
             </div>
-          </div>
-
+          
           <ImageUpload
             label="Product Photo"
             value={imageUrl}

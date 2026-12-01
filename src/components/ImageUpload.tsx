@@ -16,7 +16,7 @@ interface ImageUploadProps {
 const CLOUDINARY_SETUP_HINT =
   'To enable uploads, create a free Cloudinary account, then go to Settings → Upload → Add upload preset → choose Unsigned, and save the Cloud Name and Upload Preset in Admin → Site Settings.';
 
-export function ImageUpload({
+export function convertDriveLink(link: string): string | null {   const trimmed = (link || '').trim();   if (!trimmed) return null;   const byPath = trimmed.match(/\/d\/([a-zA-Z0-9_-]{10,})/);   if (byPath) return `https://drive.google.com/thumbnail?id=${byPath[1]}&sz=w1000`;   const byQuery = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);   if (byQuery) return `https://drive.google.com/thumbnail?id=${byQuery[1]}&sz=w1000`;   return null; }  export function ImageUpload({
   value,
   onChange,
   cloudName,
@@ -30,7 +30,7 @@ export function ImageUpload({
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [previewBroken, setPreviewBroken] = useState(false);
+  const [previewBroken, setPreviewBroken] = useState(false);   const [driveValue, setDriveValue] = useState('');
 
   const trimmedCloud = (cloudName || '').trim();
   const trimmedPreset = (uploadPreset || '').trim();
@@ -200,7 +200,8 @@ export function ImageUpload({
         </div>
       )}
 
-      <div className="relative">
+      
+      {/* Google Drive link */} <div className="space-y-1.5">   <label className="text-xs font-semibold text-stone-700">Or paste a Google Drive link</label>   <div className="flex gap-2">     <input type="text" value={driveValue} onChange={(e) => setDriveValue(e.target.value)} placeholder="https://drive.google.com/file/d/FILE_ID/view?usp=sharing" disabled={disabled} className="flex-1 min-w-0 rounded-xl border border-[#e6dfd0] bg-white px-3 py-2 text-sm text-stone-800 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30" />     <button type="button" disabled={disabled || !convertDriveLink(driveValue)} onClick={() => { const direct = convertDriveLink(driveValue); if (direct) { onChange(direct); setPreviewBroken(false); } }} className="shrink-0 rounded-xl bg-[#0d5c3f] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Use Drive Link</button>   </div>   {driveValue.trim() !== '' && !convertDriveLink(driveValue) && (<p className="text-[11px] text-red-600">That does not look like a Google Drive share link. Open the file in Drive, choose Share, copy the link and paste it here.</p>)}   {convertDriveLink(driveValue) && (<img src={convertDriveLink(driveValue) || ''} alt="Google Drive preview" className="h-24 w-full rounded-xl border border-[#e6dfd0] object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} onLoad={(e) => { e.currentTarget.style.display = ''; }} />)} </div><div className="relative">
         <Link2 className="w-3.5 h-3.5 text-stone-600 absolute left-3.5 top-1/2 -translate-y-1/2" />
         <input
           type="text"

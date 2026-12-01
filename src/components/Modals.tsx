@@ -196,7 +196,7 @@ export function OrderInspectionModal({
           <div className="p-4 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0] space-y-1 text-xs">
             <span className="font-bold text-stone-700 uppercase tracking-wider text-[10px]">Courier & Totals</span>
             <p className="font-bold text-sm text-[#0d5c3f] flex items-center gap-1.5">
-              <Truck className="w-4 h-4" /> {order.courier} {order.tracking_id ? `(${order.tracking_id})` : ''}
+              <Truck className="w-4 h-4" /> {order.courier} {order.tracking_id ? `(${order.tracking_id})` : '(Awaiting courier booking)'}
             </p>
             <p className="font-mono tabular-nums text-stone-800">Subtotal: ৳{order.subtotal} + Delivery: ৳{order.delivery_charge}</p>
             {order.advancePaid > 0 && <p className="font-mono tabular-nums text-stone-800">Advance Paid: -৳{order.advancePaid}</p>}

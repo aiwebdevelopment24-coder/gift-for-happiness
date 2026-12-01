@@ -1580,7 +1580,7 @@ export default function App() {
                           const nextName = e.target.value;
                           setOrderCourierName(nextName);
                           const c = couriers.find((item) => item.name === nextName);
-                          if (c) setOrderTrackingId(`${c.prefix}${Math.floor(100000 + Math.random() * 900000)}`);
+                          if (c) setOrderTrackingId('');
                         }}
                         className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                       >
@@ -1594,7 +1594,7 @@ export default function App() {
                       <label className="block text-xs font-semibold text-stone-700 mb-1">Tracking ID</label>
                       <input
                         type="text"
-                        required
+                        
                         value={orderTrackingId}
                         onChange={(e) => setOrderTrackingId(e.target.value)}
                         className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"

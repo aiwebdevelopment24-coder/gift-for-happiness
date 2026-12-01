@@ -724,7 +724,7 @@ export function AdminCreateOrderModal({
   const [advancePaid, setAdvancePaid] = useState('0');
   const [courierName, setCourierName] = useState(firstCourier?.name || 'Steadfast');
   const [trackingId, setTrackingId] = useState(
-    `${firstCourier?.prefix || 'TRK-'}${Math.floor(100000 + Math.random() * 900000)}`
+    ''
   );
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -892,7 +892,7 @@ export function AdminCreateOrderModal({
                     const next = e.target.value;
                     setCourierName(next);
                     const c = couriers.find((item) => item.name === next);
-                    if (c) setTrackingId(`${c.prefix}${Math.floor(100000 + Math.random() * 900000)}`);
+                    if (c) setTrackingId('');
                   }}
                   className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                 >

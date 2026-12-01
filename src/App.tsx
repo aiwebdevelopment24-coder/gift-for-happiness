@@ -101,7 +101,6 @@ type SellerTab = 'catalog' | 'order-entry' | 'orders' | 'wallet' | 'messages' | 
 type AdminTab =
   | 'catalog'
   | 'couriers'
-  | 'queue'
   | 'orders'
   | 'resellers'
   | 'payouts'
@@ -221,8 +220,6 @@ export default function App() {
   const [orderCustomerPhone, setOrderCustomerPhone] = useState('');
   const [orderCustomerAddress, setOrderCustomerAddress] = useState('');
   const [orderZone, setOrderZone] = useState<'inside' | 'outside'>('inside');
-  const [orderCourierName, setOrderCourierName] = useState(DEFAULT_COURIERS[0].name);
-  const [orderTrackingId, setOrderTrackingId] = useState('');
   const [orderAdvancePaid, setOrderAdvancePaid] = useState('0');
 
   // Seller: Wallet Withdrawal form
@@ -330,11 +327,6 @@ export default function App() {
       setSiteContent(data.siteContent);
       setCouriers(data.couriers);
 
-      if (data.couriers.length > 0) {
-        setOrderCourierName((prev) =>
-          data.couriers.some((c) => c.name === prev) ? prev : data.couriers[0].name
-        );
-      }
       if (data.products.length > 0) {
         setOrderProductId((prev) => {
           if (prev && data.products.some((p) => p.id === prev)) return prev;
@@ -532,11 +524,7 @@ export default function App() {
     });
   }, [products, searchQuery, categoryFilter]);
 
-  const activeQueueOrders = useMemo(
-    () => orders.filter((o) => o.status !== 'Delivered' && o.status !== 'Cancelled' && o.status !== 'Returned'),
-    [orders]
-  );
-
+  
   const resolveSellerName = useCallback(
     (userId: string | null) => {
       if (!userId) return 'Admin Catalog';
@@ -715,8 +703,8 @@ export default function App() {
         sellingPrice,
         deliveryCharge,
         advancePaid,
-        courier: orderCourierName,
-        trackingId: orderTrackingId,
+        courier: (couriers.find((c) => c.id === siteSettings.defaultCourierId) || couriers[0])?.name || 'Steadfast',
+        trackingId: '',
         customerName: orderCustomerName,
         customerPhone: orderCustomerPhone,
         customerAddress: orderCustomerAddress,
@@ -728,8 +716,8 @@ export default function App() {
       setOrderCustomerAddress('');
       setOrderQty('1');
       setOrderAdvancePaid('0');
-      const selectedCourier = couriers.find((c) => c.name === orderCourierName);
-      setOrderTrackingId('');
+      
+      
       setSellerTab('orders');
       setInspectedOrder(created);
       showToast(`Order ${shortOrderCode(created.id)} saved to Supabase!`);
@@ -802,7 +790,7 @@ export default function App() {
   };
 
   // Sync Courier Tracking
-  const handleSyncOrderTracking = async (order: Order) => {
+  const handleSyncOrderTracking = async (order: Order, silent = false) => {
     const courierObj = couriers.find((c) => c.name === order.courier);
     const spec = getCourierCredentialSpec(order.courier);
     if (spec.mode === 'manual') {
@@ -837,16 +825,16 @@ export default function App() {
       const data = await res.json();
       if (data?.success && data?.status && ORDER_STATUSES.includes(data.status)) {
         await handleQuickOrderStatusChange(order, data.status as OrderStatus);
-        showToast(data?.statusNote || `Synced ${order.courier} status: ${data.status}`);
+        if (!silent) showToast(data?.statusNote || `Synced ${order.courier} status: ${data.status}`);
       } else {
-        showToast(data?.message || `No live courier update for ${order.courier}.`);
+        if (!silent) showToast(data?.message || `No live courier update for ${order.courier}.`);
       }
     } catch {
-      showToast('Courier API unavailable — update status manually.');
+      if (!silent) showToast('Courier API unavailable — update status manually.');
     }
   };
 
-  // Admin: Save Couriers list to site_settings
+  const handleBookCourier = async (order: Order): Promise<boolean> => { if (order.tracking_id) { showToast('This order is already booked with the courier.'); return false; } const courierObj = couriers.find((c) => c.name === order.courier); if (!courierObj || !courierObj.apiKey || !courierObj.secretKey) { showToast('Steadfast API keys are not saved — add them in Courier Settings first.'); return false; } try { const res = await fetch('/api/create-consignment', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ courierName: order.courier, apiKey: courierObj.apiKey, secretKey: courierObj.secretKey, invoice: shortOrderCode(order.id), recipientName: order.customerName, recipientPhone: order.customerPhone, recipientAddress: order.customerAddress, codAmount: Math.max(0, (order.total || 0) - (order.advancePaid || 0)), note: (order.items || []).map((i) => i.name).join(', ') }) }); const data = await res.json(); if (data?.success && data?.consignmentId) { const client = getSupabaseClient(); if (client) { await updateOrderWithWalletSync(client, order, { ...order, tracking_id: data.consignmentId, status: 'Handed Over to Courier' }, products, profiles); } await refreshAllData(); setInspectedOrder({ ...order, tracking_id: data.consignmentId, status: 'Handed Over to Courier' }); showToast(data?.message || `Booked with Steadfast: ${data.consignmentId}`); return true; } showToast(data?.message || 'Courier booking failed.'); return false; } catch { showToast('Courier API unavailable — try again.'); return false; } }; const autoSyncedRef = useRef(false); useEffect(() => { if (autoSyncedRef.current) return; if (!currentUser || orders.length === 0 || couriers.length === 0) return; const withTracking = orders.filter((o) => o.tracking_id); if (withTracking.length === 0) return; autoSyncedRef.current = true; withTracking.forEach((o) => { const c = couriers.find((x) => x.name === o.courier); if (!c?.apiKey) return; void handleSyncOrderTracking(o, true); }); }, [currentUser, orders, couriers]); // Admin: Save Couriers list to site_settings
   const saveCouriersToDb = async (nextCouriers: CourierOption[], toastText: string) => {
     const client = getSupabaseClient();
     if (!client) return;
@@ -1059,7 +1047,6 @@ export default function App() {
   }> = [
     { tab: 'catalog', label: 'Products', icon: Package, badge: products.length },
     { tab: 'couriers', label: 'Couriers', icon: Truck, badge: couriers.length },
-    { tab: 'queue', label: 'Queue', icon: Clock, badge: activeQueueOrders.length },
     { tab: 'orders', label: 'All Orders', icon: ShoppingBag, badge: orders.length },
     { tab: 'resellers', label: 'Applications', icon: ShieldCheck, badge: pendingSellers.length },
     { tab: 'payouts', label: 'Payouts', icon: Wallet, badge: withdrawals.length },
@@ -1326,7 +1313,7 @@ export default function App() {
             {sellerTab === 'catalog' && (
               <div className="space-y-7">
                 <HeroSection siteSettings={siteSettings} siteContent={siteContent} />
-                <DailySection />
+                <DailySection />{siteSettings.noticeVisible && (siteSettings.noticeText || '').trim() && (<section className="bg-amber-50 border border-amber-200 rounded-3xl px-5 py-4 shadow-sm"><p className="text-[11px] font-bold uppercase tracking-[0.2em] text-amber-700">Notice Board</p>{siteSettings.noticeTitle ? (<h3 className="mt-1 text-base font-bold text-[#083b28]">{siteSettings.noticeTitle}</h3>) : null}<p className="mt-1 text-sm leading-relaxed text-stone-800 whitespace-pre-line">{siteSettings.noticeText}</p></section>)}
 
                 <div className="bg-white rounded-3xl border border-[#e6dfd0] p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
                   <div>
@@ -1570,35 +1557,6 @@ export default function App() {
                         <option value="inside">Inside Dhaka (৳{siteContent.insideDhakaCost})</option>
                         <option value="outside">Outside Dhaka (৳{siteContent.outsideDhakaCost})</option>
                       </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Courier</label>
-                      <select
-                        value={orderCourierName}
-                        onChange={(e) => {
-                          const nextName = e.target.value;
-                          setOrderCourierName(nextName);
-                          const c = couriers.find((item) => item.name === nextName);
-                          if (c) setOrderTrackingId('');
-                        }}
-                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
-                      >
-                        {couriers.map((c) => (
-                          <option key={c.id} value={c.name}>{c.name}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Tracking ID</label>
-                      <input
-                        type="text"
-                        
-                        value={orderTrackingId}
-                        onChange={(e) => setOrderTrackingId(e.target.value)}
-                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
-                      />
                     </div>
 
                     <div>
@@ -2002,7 +1960,7 @@ export default function App() {
             {adminTab === 'catalog' && (
               <div className="space-y-7">
                 <HeroSection siteSettings={siteSettings} siteContent={siteContent} />
-                <DailySection />
+                <DailySection />{siteSettings.noticeVisible && (siteSettings.noticeText || '').trim() && (<section className="bg-amber-50 border border-amber-200 rounded-3xl px-5 py-4 shadow-sm"><p className="text-[11px] font-bold uppercase tracking-[0.2em] text-amber-700">Notice Board</p>{siteSettings.noticeTitle ? (<h3 className="mt-1 text-base font-bold text-[#083b28]">{siteSettings.noticeTitle}</h3>) : null}<p className="mt-1 text-sm leading-relaxed text-stone-800 whitespace-pre-line">{siteSettings.noticeText}</p></section>)}
 
                 <div className="flex flex-wrap justify-between items-center gap-3">
                   <div>
@@ -2094,7 +2052,7 @@ export default function App() {
             {adminTab === 'couriers' && (
               <div className="bg-white rounded-3xl border border-[#e6dfd0] p-6 sm:p-8 shadow-sm space-y-6 max-w-3xl">
                 <div>
-                  <h2 className="text-xl font-bold text-[#083b28]">Courier API Settings</h2>
+                  <h2 className="text-xl font-bold text-[#083b28]">Courier API Settings</h2><div className="mt-4"><label className="block text-xs font-semibold text-stone-700 mb-1">Default courier for new orders</label><select value={siteSettings.defaultCourierId || 'courier-steadfast'} onChange={async (e) => { const next = { ...siteSettings, defaultCourierId: e.target.value }; setSiteSettings(next); const client = getSupabaseClient(); if (client) { try { await updateSiteSettingsInDb(client, next); showToast('Default courier saved.'); } catch { showToast('Could not save the default courier.', 'error'); } } }} className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm">{couriers.map((c) => (<option key={c.id} value={c.id}>{c.name}</option>))}</select><p className="text-[11px] text-stone-500 mt-1">New manual orders use this courier.</p></div>
                   <p className="text-xs text-stone-600 mt-1">
                     Only Admin manages couriers. Sellers pick from this list. Saved keys stay masked at all times — replace or clear them below and click Save.
                   </p>
@@ -2329,58 +2287,6 @@ export default function App() {
               </div>
             )}
 
-            {/* ADMIN: CRAFTING QUEUE */}
-            {adminTab === 'queue' && (
-              <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
-                <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
-                  <h2 className="text-lg font-bold text-[#083b28]">Active Crafting &amp; Dispatch Queue ({activeQueueOrders.length})</h2>
-                </div>
-                {activeQueueOrders.length === 0 ? (
-                  <div className="p-12 text-center text-sm text-stone-600">
-                    No active orders in the queue right now.
-                  </div>
-                ) : (
-                  <table className="w-full text-left border-collapse text-sm">
-                    <thead>
-                      <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
-                        <th className="py-3 px-6">Order &amp; Seller</th>
-                        <th className="py-3 px-6">Customer</th>
-                        <th className="py-3 px-6">Courier &amp; Tracking</th>
-                        <th className="py-3 px-6">Update Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#ece5d5]">
-                      {activeQueueOrders.map((order) => (
-                        <tr key={order.id} className="hover:bg-[#faf7f0]/60">
-                          <td className="py-4 px-6 cursor-pointer" onClick={() => setInspectedOrder(order)}>
-                            <span className="font-bold font-mono text-stone-900 block">{shortOrderCode(order.id)}</span>
-                            <span className="text-xs text-stone-600">{resolveOrderSellerName(order)}</span>
-                          </td>
-                          <td className="py-4 px-6">
-                            <span className="font-semibold text-stone-900 block">{order.customerName}</span>
-                            <span className="text-xs text-stone-600">{order.customerAddress}</span>
-                          </td>
-                          <td className="py-4 px-6 font-mono text-xs text-stone-800">
-                            {order.courier} ({order.tracking_id || '—'})
-                          </td>
-                          <td className="py-4 px-6">
-                            <select
-                              value={order.status}
-                              disabled={busy}
-                              onChange={(e) => handleQuickOrderStatusChange(order, e.target.value as OrderStatus)}
-                              className="px-3 py-1.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-xs font-semibold text-stone-900"
-                            >
-                              {ORDER_STATUSES.map((st) => (
-                                <option key={st} value={st}>{st}</option>
-                              ))}
-                            </select>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
             )}
 
             {/* ADMIN: ALL ORDERS */}
@@ -3025,8 +2931,9 @@ export default function App() {
                     </div>
                   </div>
 
-                  <button
-                    type="submit"
+                  <div className="space-y-3 pt-2 border-t border-[#ece5d5]"><h3 className="text-sm font-bold text-[#083b28]">Notice Board</h3><div><label className="block text-xs font-semibold text-stone-700 mb-1">Notice Title</label><input type="text" value={siteSettings.noticeTitle || ''} onChange={(e) => setSiteSettings({ ...siteSettings, noticeTitle: e.target.value })} placeholder="Notice title" className="w-full px-3.5 py-2.5 bg-white border border-[#dfd7c5] rounded-xl text-sm" /></div><div><label className="block text-xs font-semibold text-stone-700 mb-1">Notice Text</label><textarea value={siteSettings.noticeText || ''} onChange={(e) => setSiteSettings({ ...siteSettings, noticeText: e.target.value })} placeholder="Write the notice sellers will see on the home page..." rows={3} className="w-full px-3.5 py-2.5 bg-white border border-[#dfd7c5] rounded-xl text-sm" /></div><label className="flex items-center gap-2 text-sm font-semibold text-stone-700"><input type="checkbox" checked={!!siteSettings.noticeVisible} onChange={(e) => setSiteSettings({ ...siteSettings, noticeVisible: e.target.checked })} className="w-4 h-4 accent-[#0d5c3f]" /> Show this notice on the home page</label></div><button
+                    <button
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       type="submit"
                     disabled={busy}
                     className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md cursor-pointer"
                   >
@@ -3075,7 +2982,7 @@ export default function App() {
           products={products}
           sellerName={resolveOrderSellerName(inspectedOrder)}
           onClose={() => setInspectedOrder(null)}
-          onSyncTracking={handleSyncOrderTracking}
+          onSyncTracking={handleSyncOrderTracking} onBookCourier={handleBookCourier} isAdmin={isAdmin}
           onMessageOrder={(ord) => {
             setInspectedOrder(null);
             setChatOrderId(ord.id);

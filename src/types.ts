@@ -73,7 +73,7 @@ export interface Order {
   subtotal: number;
   delivery_charge: number;
   courier: string;
-  tracking_id: string;
+  tracking_id: string;  orderNumber?: string;  consignmentId?: string;
   status: OrderStatus;
   payment_method: string;
   address: string;
@@ -122,7 +122,7 @@ export interface SiteSettings {
   supportPhone: string;
   cloudinaryCloudName: string;
   cloudinaryUploadPreset: string;
-  heroBannerUrl: string;
+  heroBannerUrl: string; noticeTitle: string; noticeText: string; noticeVisible: boolean; defaultCourierId: string;
 }
 
 export interface SiteContent {
@@ -154,7 +154,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   supportPhone: '',
   cloudinaryCloudName: '',
   cloudinaryUploadPreset: '',
-  heroBannerUrl: ''
+  heroBannerUrl: '', noticeTitle: '', noticeText: '', noticeVisible: false, defaultCourierId: 'courier-steadfast'
 };
 
 export const DEFAULT_SITE_CONTENT: SiteContent = {

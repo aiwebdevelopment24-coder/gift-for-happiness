@@ -360,7 +360,7 @@ export default function App() {
     document.title = siteSettings.siteName
       ? `${siteSettings.siteName} — ${siteSettings.tagline}`
       : 'Gift For Happiness';
-  }, [siteSettings.siteName, siteSettings.tagline]);
+  }, [siteSettings.siteName, siteSettings.tagline]); useEffect(() => { const logo = (siteSettings.logoUrl || '').trim(); const iconHref = logo && isSafeUrl(logo) ? logo : '/favicon.svg?v=3'; const setIcon = (rel: string) => { let link = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`); if (!link) { link = document.createElement('link'); link.rel = rel; document.head.appendChild(link); } const absolute = new URL(iconHref, window.location.origin).href; if (link.href !== absolute) link.href = iconHref; }; setIcon('icon'); setIcon('apple-touch-icon'); }, [siteSettings.logoUrl]);
 
   // Initial bootstrap: check ?admin=1, initialize Supabase, load site_settings + session
   useEffect(() => {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Copy,
@@ -27,6 +27,7 @@ import {
   computeOrderTotal,
   convertDriveLinkToImageUrl,
   getOrderStatusBadgeClass,
+  getOrderTrackingInfo,
   isGoogleDriveUrl,
   serializeProductImages,
   shortOrderCode,
@@ -46,7 +47,6 @@ const TIMELINE_STAGES: OrderStatus[] = [
 
 export function ProductDetailsModal({
   product,
-  sellerName,
   isAdmin,
   canOrder,
   onClose,
@@ -55,7 +55,6 @@ export function ProductDetailsModal({
   onMessageAboutProduct
 }: {
   product: Product;
-  sellerName: string;
   isAdmin: boolean;
   canOrder: boolean;
   onClose: () => void;
@@ -63,7 +62,35 @@ export function ProductDetailsModal({
   onOrderProduct: (product: Product) => void;
   onMessageAboutProduct: (product: Product) => void;
 }) {
-  const profit = Math.max(0, Number(product.mrp) - Number(product.price)); const [aiCaptions, setAiCaptions] = useState<string[]>([]); const [captionsLoading, setCaptionsLoading] = useState(false);
+  const profit = Math.max(0, Number(product.mrp) - Number(product.price));
+  const [aiCaptions, setAiCaptions] = useState<string[]>([]);
+  const [captionsLoading, setCaptionsLoading] = useState(false);
+  const [captionAttempt, setCaptionAttempt] = useState(0);
+  const [previousCaptions, setPreviousCaptions] = useState<string[]>([]);
+
+  useEffect(() => {
+    setAiCaptions([]);
+    setCaptionAttempt(0);
+    setPreviousCaptions([]);
+    setCaptionsLoading(false);
+  }, [product.id]);
+
+  const handleGenerateCaptions = async () => {
+    const nextAttempt = captionAttempt + 1;
+    const history = Array.from(new Set([...previousCaptions, ...aiCaptions])).slice(-12);
+    setCaptionsLoading(true);
+    try {
+      const list = await generateBengaliCaptions(product.title, product.description || '', {
+        attempt: nextAttempt,
+        previousCaptions: history
+      });
+      setCaptionAttempt(nextAttempt);
+      setPreviousCaptions(Array.from(new Set([...history, ...list])).slice(-18));
+      setAiCaptions(list);
+    } finally {
+      setCaptionsLoading(false);
+    }
+  };
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-[#e6dfd0] space-y-5 max-h-[90vh] overflow-y-auto">
@@ -73,7 +100,6 @@ export function ProductDetailsModal({
               {product.category} • {product.condition}
             </span>
             <h3 className="text-xl font-bold text-[#083b28] mt-1">{product.title}</h3>
-            <p className="text-xs text-stone-600 mt-0.5">Listed by: {sellerName}</p>
           </div>
           <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-[#f4efe4] text-stone-700">
             <X className="w-5 h-5" />
@@ -99,12 +125,12 @@ export function ProductDetailsModal({
 
           if (hasBoth) {
             return (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="rounded-2xl border border-[#e6dfd0] bg-[#faf7f0] overflow-hidden flex flex-col">
+              <div className="space-y-3">
+                <div className="rounded-2xl border border-[#e6dfd0] bg-[#faf7f0] overflow-hidden">
                   <img
                     src={uploadedUrl}
                     alt={`${product.title} — Uploaded Photo`}
-                    className="w-full h-52 object-cover bg-[#faf7f0]"
+                    className="block max-w-full h-auto mx-auto"
                   />
                   <div className="px-3.5 py-2 flex items-center justify-between gap-2 border-t border-[#e6dfd0] text-xs">
                     <span className="font-semibold text-stone-700">Uploaded Photo</span>
@@ -118,17 +144,13 @@ export function ProductDetailsModal({
                     </a>
                   </div>
                 </div>
-                <div className="rounded-2xl border border-[#e6dfd0] bg-[#faf7f0] overflow-hidden flex flex-col">
-                  {driveImageUrl ? (
+                <div className="rounded-2xl border border-[#e6dfd0] bg-[#faf7f0] overflow-hidden">
+                  {driveImageUrl && (
                     <img
                       src={driveImageUrl}
                       alt={`${product.title} — Google Drive Photo`}
-                      className="w-full h-52 object-cover bg-[#faf7f0]"
+                      className="block max-w-full h-auto mx-auto"
                     />
-                  ) : (
-                    <div className="w-full h-52 flex items-center justify-center text-xs text-stone-600 px-4 text-center">
-                      Google Drive link attached
-                    </div>
                   )}
                   <div className="px-3.5 py-2 flex items-center justify-between gap-2 border-t border-[#e6dfd0] text-xs">
                     <span className="font-semibold text-stone-700">Google Drive Photo</span>
@@ -148,11 +170,13 @@ export function ProductDetailsModal({
 
           if (uploadedUrl) {
             return (
-              <img
-                src={uploadedUrl}
-                alt={product.title}
-                className="w-full h-64 object-cover rounded-2xl border border-[#e6dfd0] bg-[#faf7f0]"
-              />
+              <div className="rounded-2xl border border-[#e6dfd0] bg-[#faf7f0] overflow-hidden">
+                <img
+                  src={uploadedUrl}
+                  alt={product.title}
+                  className="block max-w-full h-auto mx-auto"
+                />
+              </div>
             );
           }
 
@@ -162,7 +186,7 @@ export function ProductDetailsModal({
                 <img
                   src={driveImageUrl}
                   alt={product.title}
-                  className="w-full h-64 object-cover bg-[#faf7f0]"
+                  className="block max-w-full h-auto mx-auto"
                 />
               )}
               {driveLink && (
@@ -200,7 +224,42 @@ export function ProductDetailsModal({
         {product.description && (
           <div className="space-y-1">
             <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">Description</h4>
-            <p className="text-sm text-stone-800 whitespace-pre-wrap leading-relaxed">{product.description}</p>{!isAdmin && (<div className="mt-4 rounded-2xl border border-[#e6dfd0] bg-[#faf7f0] p-4"><div className="flex items-center justify-between gap-2"><h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">AI Captions (Bengali)</h4><button type="button" disabled={captionsLoading} onClick={async () => { setCaptionsLoading(true); try { const list = await generateBengaliCaptions(product.title, product.description || ''); setAiCaptions(list); } finally { setCaptionsLoading(false); } }} className="px-2.5 py-1.5 rounded-lg bg-[#0d5c3f] text-white text-xs font-semibold disabled:opacity-60">{captionsLoading ? 'Writing...' : aiCaptions.length > 0 ? 'Regenerate' : 'Generate Captions'}</button></div><p className="mt-1 text-[11px] text-stone-500">Written from this product's own details only — no price, no invented details.</p>{aiCaptions.length > 0 && (<div className="mt-3 space-y-2">{aiCaptions.map((c, i) => (<div key={i} className="rounded-xl border border-[#e6dfd0] bg-white p-3"><p className="text-sm leading-relaxed text-stone-800 whitespace-pre-line">{c}</p><button type="button" onClick={() => onCopyCaption(c)} className="mt-2 px-2.5 py-1 rounded-lg bg-[#f4efe4] border border-[#e6dfd0] text-xs font-semibold text-stone-700 inline-flex items-center gap-1 hover:bg-[#ebe3d2]"><Copy className="w-3.5 h-3.5" /> Copy caption {i + 1}</button></div>))}</div>)}</div>)}
+            <p className="text-sm text-stone-800 whitespace-pre-wrap leading-relaxed">{product.description}</p>
+          </div>
+        )}
+
+        {!isAdmin && (
+          <div className="mt-4 rounded-2xl border border-[#e6dfd0] bg-[#faf7f0] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">AI Captions (Bengali)</h4>
+              <button
+                type="button"
+                disabled={captionsLoading}
+                onClick={handleGenerateCaptions}
+                className="px-2.5 py-1.5 rounded-lg bg-[#0d5c3f] text-white text-xs font-semibold disabled:opacity-60"
+              >
+                {captionsLoading ? 'Writing...' : aiCaptions.length > 0 ? 'Regenerate' : 'Generate Captions'}
+              </button>
+            </div>
+            <p className="mt-1 text-[11px] text-stone-500">
+              Written from this product's own details only — no price, no invented details.
+            </p>
+            {aiCaptions.length > 0 && (
+              <div className="mt-3 space-y-2">
+                {aiCaptions.map((c, i) => (
+                  <div key={`${captionAttempt}-${i}`} className="rounded-xl border border-[#e6dfd0] bg-white p-3">
+                    <p className="text-sm leading-relaxed text-stone-800 whitespace-pre-line">{c}</p>
+                    <button
+                      type="button"
+                      onClick={() => onCopyCaption(c)}
+                      className="mt-2 px-2.5 py-1 rounded-lg bg-[#f4efe4] border border-[#e6dfd0] text-xs font-semibold text-stone-700 inline-flex items-center gap-1 hover:bg-[#ebe3d2]"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Copy caption {i + 1}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -260,8 +319,10 @@ export function OrderInspectionModal({
 }) {
   const computedTotal = computeOrderTotal(order);
   const profit = computeOrderProfit(order, products);
+  const { consignmentId, trackingUrl } = getOrderTrackingInfo(order);
   const stageIndex = TIMELINE_STAGES.indexOf(order.status);
-  const isTerminalNegative = order.status === 'Cancelled' || order.status === 'Returned'; const [bookingCourier, setBookingCourier] = useState(false);
+  const isTerminalNegative = order.status === 'Cancelled' || order.status === 'Returned';
+  const [bookingCourier, setBookingCourier] = useState(false);
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
@@ -295,8 +356,29 @@ export function OrderInspectionModal({
           <div className="p-4 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0] space-y-1 text-xs">
             <span className="font-bold text-stone-700 uppercase tracking-wider text-[10px]">Courier & Totals</span>
             <p className="font-bold text-sm text-[#0d5c3f] flex items-center gap-1.5">
-              <Truck className="w-4 h-4" /> {order.courier} {order.tracking_id ? `(${order.tracking_id})` : '(Awaiting courier booking)'}
+              <Truck className="w-4 h-4 shrink-0" /> {order.courier}
             </p>
+            {!consignmentId && !trackingUrl ? (
+              <p className="text-xs text-stone-500 italic">Not booked yet</p>
+            ) : (
+              <div className="space-y-0.5 py-0.5">
+                <p className="font-mono text-stone-900 font-semibold break-all">
+                  <span className="text-stone-500 font-sans font-medium">Consignment ID: </span>
+                  {consignmentId || '—'}
+                </p>
+                {trackingUrl && (
+                  <a
+                    href={trackingUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-[#0d5c3f] hover:text-[#083b28] underline underline-offset-2 break-all"
+                  >
+                    <span>{trackingUrl.replace(/^https?:\/\//, '')}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                )}
+              </div>
+            )}
             <p className="font-mono tabular-nums text-stone-800">Subtotal: ৳{order.subtotal} + Delivery: ৳{order.delivery_charge}</p>
             {order.advancePaid > 0 && <p className="font-mono tabular-nums text-stone-800">Advance Paid: -৳{order.advancePaid}</p>}
             <p className="font-mono tabular-nums font-bold text-stone-900">Total / COD: ৳{computedTotal}</p>
@@ -364,7 +446,24 @@ export function OrderInspectionModal({
           >
             <MessageCircle className="w-3.5 h-3.5" /> Message about Order
           </button>
-          {isAdmin && !order.tracking_id && order.courier.toLowerCase().includes('steadfast') && onBookCourier && (<button type="button" disabled={bookingCourier} onClick={async () => { setBookingCourier(true); try { await onBookCourier(order); } finally { setBookingCourier(false); } }} className="px-4 py-2 rounded-xl bg-[#c9a227] hover:bg-[#b08d1f] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"><Truck className="w-3.5 h-3.5" />{bookingCourier ? 'Booking...' : 'Book with Steadfast'}</button>)}
+          {!consignmentId && !trackingUrl && (!order.courier || order.courier.toLowerCase().includes('steadfast')) && onBookCourier && (
+            <button
+              type="button"
+              disabled={bookingCourier}
+              onClick={async () => {
+                setBookingCourier(true);
+                try {
+                  await onBookCourier(order);
+                } finally {
+                  setBookingCourier(false);
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-[#c9a227] hover:bg-[#b08d1f] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+            >
+              <Truck className="w-3.5 h-3.5" />
+              {bookingCourier ? 'Booking...' : 'Book Courier'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onSyncTracking(order)}
@@ -491,7 +590,10 @@ export function ProductEditorModal({
                 onChange={(e) => setCategory(e.target.value)}
                 className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
               >
-                {categories.map((cat) => (
+                {(initial?.category && !categories.includes(initial.category)
+                  ? [initial.category, ...categories]
+                  : categories
+                ).map((cat) => (
                   <option key={cat} value={cat}>{cat}</option>
                 ))}
               </select>
@@ -827,7 +929,9 @@ export function AdminCreateOrderModal({
   const [sellingPrice, setSellingPrice] = useState(String(firstProduct?.mrp || 0));
   const [zone, setZone] = useState<'inside' | 'outside'>('inside');
   const [advancePaid, setAdvancePaid] = useState('0');
-  const [courierName, setCourierName] = useState(firstCourier?.name || 'Steadfast');
+  const [courierName, setCourierName] = useState(
+    couriers.find((c) => c.name.toLowerCase().includes('steadfast'))?.name || firstCourier?.name || 'Steadfast'
+  );
   const [trackingId, setTrackingId] = useState(
     ''
   );
@@ -1367,3 +1471,71 @@ export function EditWithdrawalModal({
     </div>
   );
 }
+
+export function ConfirmDeleteModal({
+  title,
+  itemLabel,
+  description,
+  busy,
+  onCancel,
+  onConfirm
+}: {
+  title: string;
+  itemLabel: string;
+  description: string;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl border border-[#e6dfd0] space-y-5">
+        <div className="flex justify-between items-start gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
+              <AlertCircle className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-lg font-bold text-stone-900">{title}</h3>
+              <p className="text-xs text-rose-700 font-semibold mt-0.5">This action is permanent and cannot be undone.</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onCancel}
+            className="p-2 rounded-xl hover:bg-[#f4efe4] text-stone-700 disabled:opacity-50"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-3.5 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0]">
+          <p className="text-sm font-bold text-[#083b28] break-words">{itemLabel}</p>
+        </div>
+
+        <p className="text-xs text-stone-700 leading-relaxed">{description}</p>
+
+        <div className="flex items-center justify-end gap-2.5 pt-1">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onCancel}
+            className="px-4 py-2.5 rounded-xl bg-[#f4efe4] hover:bg-[#ebe3d2] disabled:opacity-50 text-stone-800 text-xs font-semibold cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void onConfirm()}
+            className="px-4 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white text-xs font-semibold shadow-sm cursor-pointer"
+          >
+            {busy ? 'Deleting...' : 'Permanently Delete'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+

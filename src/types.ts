@@ -34,6 +34,7 @@ export interface Profile {
   payout_number: string;
   status: ApprovalStatus;
   created_at: string;
+  is_test?: boolean;
 }
 
 export interface WalletRow {
@@ -59,6 +60,7 @@ export interface Product {
   drive_image_url?: string;
   status: string; // e.g., 'In Stock', 'Low Stock', 'Made to Order'
   created_at: string;
+  is_test?: boolean;
 }
 
 export interface OrderItem {
@@ -91,6 +93,7 @@ export interface Order {
   customerAddress: string;
   giftNote: string;
   advancePaid: number;
+  is_test?: boolean;
 }
 
 export interface WithdrawalRequest {
@@ -101,6 +104,14 @@ export interface WithdrawalRequest {
   amount: number;
   status: 'Pending' | 'Approved' | 'Rejected';
   created_at: string;
+  is_test?: boolean;
+}
+
+export interface TestDataRegistry {
+  orders: string[];
+  users: string[];
+  withdrawals: string[];
+  products: string[];
 }
 
 export interface MessageRow {
@@ -174,4 +185,11 @@ export const DEFAULT_SITE_CONTENT: SiteContent = {
   contactEmail: '',
   contactAddress: '',
   supportPhone: ''
+};
+
+export const EMPTY_TEST_DATA_REGISTRY: TestDataRegistry = {
+  orders: [],
+  users: [],
+  withdrawals: [],
+  products: []
 };

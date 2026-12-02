@@ -2,22 +2,15 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
+import createConsignmentHandler from './api/create-consignment';
+import steadfastBalanceHandler from './api/steadfast-balance';
+import generateCaptionHandler from './api/generate-caption';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
-function buildFallbackBengaliCaptions(title: string): string[] {
-  const safeTitle = (title || 'আইটেমটি').trim();
-  return [
-    `এই ${safeTitle} কাঠের তৈরি আর ভেতরে ছোট ছোট বই সাজানো আছে। পড়ার টেবিলে রাখলে দেখতে ভালো লাগে।`,
-    `ছোট বই আর হালকা আলো মিলিয়ে এই ${safeTitle} ঘরের কোণায় সাজিয়ে রাখার জন্য বেশ সুন্দর।`,
-    `হাতে তৈরি এই ${safeTitle} বই ভালোবাসেন এমন যে কারো টেবিলে দারুণ মানিয়ে যায়।`
-  ];
-}
 
 async function startServer() {
   const app = express();
@@ -38,79 +31,17 @@ async function startServer() {
     });
   });
 
-  // AI Caption Generation Endpoint returning 3 natural Bengali options (never mentions price, never fails)
-  app.post('/api/generate-caption', async (req, res) => {
-    const title = typeof req.body?.title === 'string' ? req.body.title.slice(0, 200) : '';
-    const details = typeof req.body?.details === 'string' ? req.body.details.slice(0, 1000) : '';
-    const fallbackCaptions = buildFallbackBengaliCaptions(title);
+  app.post('/api/create-consignment', (req, res) => {
+    void createConsignmentHandler(req, res);
+  });
 
-    try {
-      const apiKey = process.env.GEMINI_API_KEY;
-      if (!apiKey || !apiKey.trim()) {
-        return res.json({ captions: fallbackCaptions, source: 'fallback' });
-      }
+  app.post('/api/steadfast-balance', (req, res) => {
+    void steadfastBalanceHandler(req, res);
+  });
 
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build'
-          }
-        }
-      });
-
-      const prompt = `Write 3 different selling captions in Bengali for a handmade product in Bangladesh based on the user's input.
-Product Title: ${title}
-Details: ${details}
-
-CRITICAL RULES FOR EACH CAPTION:
-- Sound like a real everyday person chatting with a friend on Facebook, NOT AI, NOT a marketer.
-- 2 to 3 short, simple sentences in plain everyday Bengali.
-- Mention 1-2 concrete real details from the input (e.g. warm yellow lights, tiny books, small plant, wood colour).
-- Conversational tone.
-- ABSOLUTELY NO EMOJIS.
-- ABSOLUTELY NO templated hype words like "একদম", "নিখুঁত", "ভীষণ সুন্দর", "অসাধারণ", "সেরা", "পারফেক্ট".
-- ABSOLUTELY NO gift slogans ("প্রিয়জনকে উপহার দিন", "উপহার দেওয়ার সেরা চয়েস").
-- ABSOLUTELY NO mention of price, MRP, discount, Taka, ৳, or any money amounts.
-- Output exactly 3 options numbered 1., 2., 3. on separate lines.`;
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt
-      });
-
-      const rawText = response.text?.trim() || '';
-      let captions = rawText
-        .split(/\n\s*\d+[\.\)]\s*/)
-        .map((c) => c.replace(/^\d+[\.\)]\s*/, '').trim())
-        .filter(Boolean);
-
-      if (captions.length < 3) {
-        captions = rawText
-          .split('\n')
-          .map((c) => c.replace(/^\d+[\.\)]\s*/, '').trim())
-          .filter(Boolean)
-          .slice(0, 3);
-      }
-
-      if (captions.length < 3) {
-        captions = fallbackCaptions;
-      }
-
-      // Strip any accidental currency/price references
-      captions = captions.map((c) =>
-        c
-          .replace(/[৳\d,০-৯]+\s*(টাকা|tk|bdt|taka)/gi, '')
-          .replace(/৳\s*[\d,০-৯]+/g, '')
-          .replace(/\s{2,}/g, ' ')
-          .trim()
-      );
-
-      return res.json({ captions: captions.slice(0, 3), source: 'gemini' });
-    } catch (error) {
-      console.error('Gemini caption generation error, falling back:', error);
-      return res.json({ captions: fallbackCaptions, source: 'fallback' });
-    }
+  // AI Caption Generation Endpoint returning 3 fresh Bengali options (never mentions price, varies every call)
+  app.post('/api/generate-caption', (req, res) => {
+    void generateCaptionHandler(req, res);
   });
 
   // Courier Tracking proxy endpoint (never logs or echoes credentials)

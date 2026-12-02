@@ -14,10 +14,22 @@ import {
   type Profile,
   type SiteContent,
   type SiteSettings,
+  type TestDataRegistry,
   type UserRole,
   type WalletRow,
   type WithdrawalRequest
 } from '../types';
+import {
+  getOrderTestReason,
+  getProductTestReason,
+  getUserTestReason,
+  getWithdrawalTestReason,
+  hasTestMarker,
+  isAdminProfile,
+  parseTestDataRegistry,
+  pruneDeletedTestIdsInDb,
+  registerTestIdInDb
+} from './testData';
 
 export function generateUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -58,9 +70,9 @@ export function convertDriveLinkToImageUrl(link: string): string | null {
   const trimmed = (link || '').trim();
   if (!trimmed || !isGoogleDriveUrl(trimmed)) return null;
   const byPath = trimmed.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
-  if (byPath) return `https://drive.google.com/thumbnail?id=${byPath[1]}&sz=w1000`;
+  if (byPath) return `https://drive.google.com/thumbnail?id=${byPath[1]}&sz=w2000`;
   const byQuery = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
-  if (byQuery) return `https://drive.google.com/thumbnail?id=${byQuery[1]}&sz=w1000`;
+  if (byQuery) return `https://drive.google.com/thumbnail?id=${byQuery[1]}&sz=w2000`;
   return null;
 }
 
@@ -363,7 +375,8 @@ function normalizeProfile(row: any): Profile {
     payout_method: row.payout_method === 'Nagad' ? 'Nagad' : 'Bkash',
     payout_number: String(row.payout_number || ''),
     status,
-    created_at: String(row.created_at || new Date().toISOString())
+    created_at: String(row.created_at || new Date().toISOString()),
+    is_test: Boolean(row.is_test)
   };
 }
 
@@ -388,7 +401,8 @@ function normalizeProduct(row: any): Product {
     drive_link: parsedImages.driveLink,
     drive_image_url: parsedImages.driveImageUrl,
     status: String(row.status || 'In Stock'),
-    created_at: String(row.created_at || new Date().toISOString())
+    created_at: String(row.created_at || new Date().toISOString()),
+    is_test: Boolean(row.is_test)
   };
 }
 
@@ -404,14 +418,14 @@ function normalizeOrder(row: any, allItems: OrderItem[]): Order {
   const rawTrackingUrl = String(row.tracking_url || row.tracking_link || row.trackingUrl || '').trim();
   const safeTrackingUrl = rawTrackingUrl && isSafeUrl(rawTrackingUrl) ? rawTrackingUrl : '';
 
-  return {
+  const baseOrder: Order = {
     id: String(row.id),
     buyer_id: row.buyer_id ? String(row.buyer_id) : null,
     total,
     subtotal,
     delivery_charge,
     courier: String(row.courier || 'Steadfast'),
-    tracking_id: String(row.tracking_id || ''),
+    tracking_id: String(row.tracking_id || '').trim(),
     consignmentId: rawConsignment || undefined,
     trackingUrl: safeTrackingUrl || undefined,
     status: (row.status || 'Order Received') as OrderStatus,
@@ -423,7 +437,15 @@ function normalizeOrder(row: any, allItems: OrderItem[]): Order {
     customerPhone: parsedAddr.customerPhone,
     customerAddress: parsedAddr.customerAddress,
     giftNote: parsedAddr.giftNote,
-    advancePaid
+    advancePaid,
+    is_test: Boolean(row.is_test)
+  };
+
+  const resolvedTracking = getOrderTrackingInfo(baseOrder);
+  return {
+    ...baseOrder,
+    consignmentId: resolvedTracking.consignmentId || undefined,
+    trackingUrl: resolvedTracking.trackingUrl || undefined
   };
 }
 
@@ -445,7 +467,8 @@ function normalizeWithdrawal(row: any): WithdrawalRequest {
     number: String(row.number || ''),
     amount: Number(row.amount) || 0,
     status,
-    created_at: String(row.created_at || new Date().toISOString())
+    created_at: String(row.created_at || new Date().toISOString()),
+    is_test: Boolean(row.is_test)
   };
 }
 
@@ -588,7 +611,22 @@ export async function ensureProfileAndWallet(
   if (insErr) throw insErr;
 
   await ensureWalletRow(client, authUser.id);
-  return normalizeProfile(newProfile);
+  const profile = normalizeProfile(newProfile);
+  if (
+    !isAdmin &&
+    (hasTestMarker(profile.name) ||
+      hasTestMarker(profile.email) ||
+      hasTestMarker(profile.phone) ||
+      hasTestMarker(profile.shop_name))
+  ) {
+    profile.is_test = true;
+    try {
+      await registerTestIdInDb(client, 'users', profile.id);
+    } catch {
+      // Auto-detection via TEST marker still works even if settings write fails
+    }
+  }
+  return profile;
 }
 
 export interface FullAppData {
@@ -601,12 +639,14 @@ export interface FullAppData {
   siteSettings: SiteSettings;
   siteContent: SiteContent;
   couriers: CourierOption[];
+  testDataRegistry: TestDataRegistry;
 }
 
 export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
   siteSettings: SiteSettings;
   siteContent: SiteContent;
   couriers: CourierOption[];
+  testDataRegistry: TestDataRegistry;
 }> {
   const { data, error } = await client.from('site_settings').select('key, value');
   if (error) throw error;
@@ -624,7 +664,12 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
       siteContent = {
         ...DEFAULT_SITE_CONTENT,
         ...parsed,
-        categories: Array.isArray(parsed.categories) && parsed.categories.length > 0 ? parsed.categories : DEFAULT_SITE_CONTENT.categories,
+        categories: (() => {
+          const cleaned = Array.isArray(parsed.categories)
+            ? parsed.categories.map((c: unknown) => String(c || '').trim()).filter(Boolean)
+            : [];
+          return cleaned.length > 0 ? cleaned : DEFAULT_SITE_CONTENT.categories;
+        })(),
         occasions: Array.isArray(parsed.occasions) && parsed.occasions.length > 0 ? parsed.occasions : DEFAULT_SITE_CONTENT.occasions,
         insideDhakaCost: Number(parsed.insideDhakaCost) || DEFAULT_SITE_CONTENT.insideDhakaCost,
         outsideDhakaCost: Number(parsed.outsideDhakaCost) || DEFAULT_SITE_CONTENT.outsideDhakaCost
@@ -671,7 +716,9 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
     heroBannerUrl: isSafeUrl(rawHeroBanner) ? rawHeroBanner.trim() : '', noticeTitle: map.get('notice_title') || '', noticeText: map.get('notice_text') || '', noticeVisible: map.get('notice_visible') === 'true', defaultCourierId: map.get('default_courier_id') || DEFAULT_SITE_SETTINGS.defaultCourierId,
   };
 
-  return { siteSettings, siteContent, couriers };
+  const testDataRegistry = parseTestDataRegistry(map.get('test_data_registry'));
+
+  return { siteSettings, siteContent, couriers, testDataRegistry };
 }
 
 export async function fetchAllAppData(client: SupabaseClient): Promise<FullAppData> {
@@ -703,12 +750,20 @@ export async function fetchAllAppData(client: SupabaseClient): Promise<FullAppDa
   if (withdrawalsRes.error) throw withdrawalsRes.error;
   if (messagesRes.error) throw messagesRes.error;
 
+  const testDataRegistry = publicConfig.testDataRegistry;
+
   const profiles = (profilesRes.data || [])
     .filter((r: any) => r && String(r.role || '').toLowerCase() !== 'buyer')
-    .map(normalizeProfile);
+    .map((r: any) => {
+      const p = normalizeProfile(r);
+      return { ...p, is_test: Boolean(getUserTestReason(p, testDataRegistry)) };
+    });
 
   const wallets = (walletsRes.data || []).map(normalizeWallet);
-  const products = (productsRes.data || []).map(normalizeProduct);
+  const products = (productsRes.data || []).map((r: any) => {
+    const prod = normalizeProduct(r);
+    return { ...prod, is_test: Boolean(getProductTestReason(prod, testDataRegistry)) };
+  });
 
   const orderItems: OrderItem[] = (orderItemsRes.data || []).map((row: any) => ({
     id: String(row.id),
@@ -718,8 +773,14 @@ export async function fetchAllAppData(client: SupabaseClient): Promise<FullAppDa
     price: Number(row.price) || 0
   }));
 
-  const orders = (ordersRes.data || []).map((row: any) => normalizeOrder(row, orderItems));
-  const withdrawals = (withdrawalsRes.data || []).map(normalizeWithdrawal);
+  const orders = (ordersRes.data || []).map((row: any) => {
+    const ord = normalizeOrder(row, orderItems);
+    return { ...ord, is_test: Boolean(getOrderTestReason(ord, testDataRegistry, profiles)) };
+  });
+  const withdrawals = (withdrawalsRes.data || []).map((row: any) => {
+    const wdr = normalizeWithdrawal(row);
+    return { ...wdr, is_test: Boolean(getWithdrawalTestReason(wdr, testDataRegistry, profiles)) };
+  });
   const messages = (messagesRes.data || []).map(normalizeMessage);
 
   return {
@@ -731,7 +792,8 @@ export async function fetchAllAppData(client: SupabaseClient): Promise<FullAppDa
     messages,
     siteSettings: publicConfig.siteSettings,
     siteContent: publicConfig.siteContent,
-    couriers: publicConfig.couriers
+    couriers: publicConfig.couriers,
+    testDataRegistry
   };
 }
 
@@ -779,7 +841,16 @@ export async function createProductInDb(
 
   const { error } = await client.from('products').insert(row);
   if (error) throw error;
-  return normalizeProduct(row);
+  const created = normalizeProduct(row);
+  if (hasTestMarker(created.title) || hasTestMarker(created.description)) {
+    created.is_test = true;
+    try {
+      await registerTestIdInDb(client, 'products', created.id);
+    } catch {
+      // Non-fatal
+    }
+  }
+  return created;
 }
 
 export async function updateProductInDb(client: SupabaseClient, product: Product): Promise<void> {
@@ -812,8 +883,17 @@ export async function updateProductInDb(client: SupabaseClient, product: Product
 }
 
 export async function deleteProductInDb(client: SupabaseClient, productId: string): Promise<void> {
+  await client.from('messages').update({ product_id: null }).eq('product_id', productId);
+  const { error: itemErr } = await client.from('order_items').delete().eq('product_id', productId);
+  if (itemErr) throw itemErr;
+
   const { error } = await client.from('products').delete().eq('id', productId);
   if (error) throw error;
+
+  const { data: check } = await client.from('products').select('id').eq('id', productId).maybeSingle();
+  if (check) {
+    throw new Error('Product could not be permanently deleted (permission denied or still referenced).');
+  }
 }
 
 export async function createOrderWithItemInDb(
@@ -896,7 +976,22 @@ export async function createOrderWithItemInDb(
     }
   }
 
-  return normalizeOrder(orderRow, [itemRow]);
+  const createdOrder = normalizeOrder(orderRow, [itemRow]);
+  if (
+    hasTestMarker(createdOrder.customerName) ||
+    hasTestMarker(createdOrder.customerPhone) ||
+    hasTestMarker(createdOrder.customerAddress) ||
+    hasTestMarker(createdOrder.giftNote) ||
+    hasTestMarker(createdOrder.tracking_id)
+  ) {
+    createdOrder.is_test = true;
+    try {
+      await registerTestIdInDb(client, 'orders', createdOrder.id);
+    } catch {
+      // Non-fatal
+    }
+  }
+  return createdOrder;
 }
 
 function walletBucketForStatus(status: OrderStatus): 'available' | 'pending' | 'none' {
@@ -985,9 +1080,17 @@ export async function deleteOrderInDb(
   const profit = computeOrderProfit(order, products);
   const bucket = walletBucketForStatus(order.status);
 
-  await client.from('order_items').delete().eq('order_id', order.id);
+  await client.from('messages').update({ order_id: null }).eq('order_id', order.id);
+  const { error: itemErr } = await client.from('order_items').delete().eq('order_id', order.id);
+  if (itemErr) throw itemErr;
+
   const { error } = await client.from('orders').delete().eq('id', order.id);
   if (error) throw error;
+
+  const { data: check } = await client.from('orders').select('id').eq('id', order.id).maybeSingle();
+  if (check) {
+    throw new Error('Order could not be permanently deleted (permission denied or still referenced).');
+  }
 
   if (ownerId && profit > 0 && bucket !== 'none') {
     const currentWallet = await ensureWalletRow(client, ownerId);
@@ -1018,7 +1121,16 @@ export async function createWithdrawalInDb(
 
   const { error } = await client.from('withdrawals').insert(row);
   if (error) throw error;
-  return normalizeWithdrawal(row);
+  const createdWdr = normalizeWithdrawal(row);
+  if (hasTestMarker(createdWdr.number)) {
+    createdWdr.is_test = true;
+    try {
+      await registerTestIdInDb(client, 'withdrawals', createdWdr.id);
+    } catch {
+      // Non-fatal
+    }
+  }
+  return createdWdr;
 }
 
 export async function approveWithdrawalAtomic(
@@ -1087,6 +1199,68 @@ export async function updateWithdrawalInDb(
   }
 }
 
+export async function deleteWithdrawalInDb(client: SupabaseClient, withdrawalId: string): Promise<void> {
+  const { error } = await client.from('withdrawals').delete().eq('id', withdrawalId);
+  if (error) throw error;
+
+  const { data: check } = await client
+    .from('withdrawals')
+    .select('id')
+    .eq('id', withdrawalId)
+    .maybeSingle();
+  if (check) {
+    throw new Error('Withdrawal record could not be permanently deleted (permission denied).');
+  }
+}
+
+export async function deleteUserInDb(client: SupabaseClient, userId: string): Promise<void> {
+  // 1. Delete messages sent or received by this user
+  const { error: sentMsgErr } = await client.from('messages').delete().eq('sender_id', userId);
+  if (sentMsgErr) throw sentMsgErr;
+  const { error: recvMsgErr } = await client.from('messages').delete().eq('receiver_id', userId);
+  if (recvMsgErr) throw recvMsgErr;
+
+  // 2. Delete orders placed by this user (and their order_items & message links)
+  const { data: userOrders, error: fetchOrdersErr } = await client
+    .from('orders')
+    .select('id')
+    .eq('buyer_id', userId);
+  if (fetchOrdersErr) throw fetchOrdersErr;
+
+  const orderIds = (userOrders || []).map((row: any) => String(row.id)).filter(Boolean);
+  if (orderIds.length > 0) {
+    await client.from('messages').update({ order_id: null }).in('order_id', orderIds);
+    const { error: itemsErr } = await client.from('order_items').delete().in('order_id', orderIds);
+    if (itemsErr) throw itemsErr;
+    const { error: ordersErr } = await client.from('orders').delete().eq('buyer_id', userId);
+    if (ordersErr) throw ordersErr;
+  }
+
+  // 3. Unassign any catalog products referencing this user so products stay intact and FK does not block deletion
+  const { error: prodErr } = await client
+    .from('products')
+    .update({ seller_id: null })
+    .eq('seller_id', userId);
+  if (prodErr) throw prodErr;
+
+  // 4. Delete this user's withdrawal history
+  const { error: wdrErr } = await client.from('withdrawals').delete().eq('user_id', userId);
+  if (wdrErr) throw wdrErr;
+
+  // 5. Delete this user's wallet row
+  const { error: walletErr } = await client.from('wallet').delete().eq('user_id', userId);
+  if (walletErr) throw walletErr;
+
+  // 6. Permanently delete the user profile row
+  const { error: profileErr } = await client.from('profiles').delete().eq('id', userId);
+  if (profileErr) throw profileErr;
+
+  const { data: check } = await client.from('profiles').select('id').eq('id', userId).maybeSingle();
+  if (check) {
+    throw new Error('User profile could not be permanently deleted (permission denied or still referenced).');
+  }
+}
+
 export async function updateProfileInDb(
   client: SupabaseClient,
   profileId: string,
@@ -1120,3 +1294,78 @@ export async function sendMessageInDb(
   if (error) throw error;
   return normalizeMessage(row);
 }
+
+export async function deleteAllTestDataInDb(
+  client: SupabaseClient,
+  input: {
+    orders: Order[];
+    profiles: Profile[];
+    withdrawals: WithdrawalRequest[];
+    products: Product[];
+    registry: TestDataRegistry;
+    currentAdminId?: string | null;
+  }
+): Promise<{
+  deletedOrders: number;
+  deletedUsers: number;
+  deletedWithdrawals: number;
+  deletedProducts: number;
+  nextRegistry: TestDataRegistry;
+}> {
+  // Safety re-verification: strictly collect ONLY flagged/marked test data, never admin or real records
+  const testUsers = input.profiles.filter(
+    (p) =>
+      p.id !== input.currentAdminId &&
+      !isAdminProfile(p) &&
+      Boolean(getUserTestReason(p, input.registry))
+  );
+  const testWithdrawals = input.withdrawals.filter((w) =>
+    Boolean(getWithdrawalTestReason(w, input.registry, input.profiles))
+  );
+  const testOrders = input.orders.filter((o) =>
+    Boolean(getOrderTestReason(o, input.registry, input.profiles))
+  );
+  const testProducts = input.products.filter((p) =>
+    Boolean(getProductTestReason(p, input.registry))
+  );
+
+  const deletedWithdrawalIds: string[] = [];
+  for (const w of testWithdrawals) {
+    await deleteWithdrawalInDb(client, w.id);
+    deletedWithdrawalIds.push(w.id);
+  }
+
+  const deletedOrderIds: string[] = [];
+  for (const o of testOrders) {
+    await deleteOrderInDb(client, o, input.products, input.profiles);
+    deletedOrderIds.push(o.id);
+  }
+
+  const deletedProductIds: string[] = [];
+  for (const p of testProducts) {
+    await deleteProductInDb(client, p.id);
+    deletedProductIds.push(p.id);
+  }
+
+  const deletedUserIds: string[] = [];
+  for (const u of testUsers) {
+    await deleteUserInDb(client, u.id);
+    deletedUserIds.push(u.id);
+  }
+
+  const nextRegistry = await pruneDeletedTestIdsInDb(client, input.registry, {
+    orders: deletedOrderIds,
+    users: deletedUserIds,
+    withdrawals: deletedWithdrawalIds,
+    products: deletedProductIds
+  });
+
+  return {
+    deletedOrders: deletedOrderIds.length,
+    deletedUsers: deletedUserIds.length,
+    deletedWithdrawals: deletedWithdrawalIds.length,
+    deletedProducts: deletedProductIds.length,
+    nextRegistry
+  };
+}
+

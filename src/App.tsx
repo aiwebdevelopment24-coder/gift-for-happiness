@@ -14,6 +14,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FlaskConical,
   LogOut,
   Menu,
   MessageCircle,
@@ -42,8 +43,11 @@ import {
   createOrderWithItemInDb,
   createProductInDb,
   createWithdrawalInDb,
+  deleteAllTestDataInDb,
   deleteOrderInDb,
   deleteProductInDb,
+  deleteUserInDb,
+  deleteWithdrawalInDb,
   ensureProfileAndWallet,
   ensureWalletRow,
   fetchAllAppData,
@@ -67,6 +71,18 @@ import {
   updateWithdrawalInDb,
   upsertSiteSetting
 } from './lib/db';
+import { splitTextWithLinks } from './lib/linkify';
+import {
+  getOrderTestReason,
+  getProductTestReason,
+  getUserTestReason,
+  getWithdrawalTestReason,
+  isAdminProfile,
+  markRecordAsTestDataInDb,
+  pruneDeletedTestIdsInDb,
+  unmarkRecordAsTestDataInDb,
+  type TestDataKind
+} from './lib/testData';
 import { AuthScreen } from './components/AuthScreen';
 import { ChatPanel } from './components/ChatPanel';
 import { DailySection } from './components/DailySection';
@@ -75,6 +91,7 @@ import { ImageUpload } from './components/ImageUpload';
 import {
   AdjustWalletModal,
   AdminCreateOrderModal,
+  ConfirmDeleteModal,
   EditOrderModal,
   EditProfileModal,
   EditWithdrawalModal,
@@ -87,6 +104,7 @@ import {
   DEFAULT_COURIERS,
   DEFAULT_SITE_CONTENT,
   DEFAULT_SITE_SETTINGS,
+  EMPTY_TEST_DATA_REGISTRY,
   ORDER_STATUSES,
   type CourierOption,
   type MessageRow,
@@ -96,6 +114,7 @@ import {
   type Profile,
   type SiteContent,
   type SiteSettings,
+  type TestDataRegistry,
   type WalletRow,
   type WithdrawalRequest
 } from './types';
@@ -109,6 +128,7 @@ type AdminTab =
   | 'payouts'
   | 'users'
   | 'messages'
+  | 'test-data'
   | 'content'
   | 'settings';
 
@@ -199,6 +219,7 @@ export default function App() {
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
   const [siteContent, setSiteContent] = useState<SiteContent>(DEFAULT_SITE_CONTENT);
   const [couriers, setCouriers] = useState<CourierOption[]>(DEFAULT_COURIERS);
+  const [testDataRegistry, setTestDataRegistry] = useState<TestDataRegistry>(EMPTY_TEST_DATA_REGISTRY);
 
   // Navigation
   const [sellerTab, setSellerTab] = useState<SellerTab>('catalog');
@@ -247,6 +268,13 @@ export default function App() {
   >({});
   const [checkingSteadfastBalance, setCheckingSteadfastBalance] = useState(false);
   const [steadfastBalances, setSteadfastBalances] = useState<Record<string, string>>({});
+  const [bookingOrderId, setBookingOrderId] = useState<string | null>(null);
+
+  // Admin: Catalogs / Categories one-by-one manager
+  const [newCatalogName, setNewCatalogName] = useState('');
+  const [editingCatalogIndex, setEditingCatalogIndex] = useState<number | null>(null);
+  const [editingCatalogValue, setEditingCatalogValue] = useState('');
+  const [adminCatalogFilter, setAdminCatalogFilter] = useState('All');
 
   // Modals
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -258,6 +286,14 @@ export default function App() {
   const [editProfileModal, setEditProfileModal] = useState<Profile | null>(null);
   const [adjustWalletProfile, setAdjustWalletProfile] = useState<Profile | null>(null);
   const [editWithdrawalModal, setEditWithdrawalModal] = useState<WithdrawalRequest | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: 'user'; profile: Profile; testOnly?: boolean }
+    | { kind: 'withdrawal'; withdrawal: WithdrawalRequest; testOnly?: boolean }
+    | { kind: 'order'; order: Order; testOnly?: boolean }
+    | { kind: 'product'; product: Product; testOnly?: boolean }
+    | { kind: 'all-test-data' }
+    | null
+  >(null);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -331,6 +367,7 @@ export default function App() {
       setSiteSettings(data.siteSettings);
       setSiteContent(data.siteContent);
       setCouriers(data.couriers);
+      setTestDataRegistry(data.testDataRegistry);
 
       if (data.products.length > 0) {
         setOrderProductId((prev) => {
@@ -387,6 +424,7 @@ export default function App() {
             setSiteSettings(publicCfg.siteSettings);
             setSiteContent(publicCfg.siteContent);
             setCouriers(publicCfg.couriers);
+            setTestDataRegistry(publicCfg.testDataRegistry);
           }
         } catch (err) {
           console.error('Failed to load site_settings:', err);
@@ -529,10 +567,105 @@ export default function App() {
     });
   }, [products, searchQuery, categoryFilter]);
 
+  const visibleAdminProducts = useMemo(() => {
+    if (adminCatalogFilter === 'All') return products;
+    return products.filter((p) => p.category === adminCatalogFilter);
+  }, [products, adminCatalogFilter]);
+
+  // Admin: Test-purpose records (strictly auto-flagged TEST markers or manually marked)
+  const testUsersList = useMemo(
+    () =>
+      profiles
+        .filter((p) => p.id !== currentUser?.id && !isAdminProfile(p))
+        .map((profile) => ({ profile, reason: getUserTestReason(profile, testDataRegistry) }))
+        .filter((item): item is { profile: Profile; reason: string } => Boolean(item.reason)),
+    [profiles, currentUser?.id, testDataRegistry]
+  );
+
+  const testOrdersList = useMemo(
+    () =>
+      orders
+        .map((order) => ({ order, reason: getOrderTestReason(order, testDataRegistry, profiles) }))
+        .filter((item): item is { order: Order; reason: string } => Boolean(item.reason)),
+    [orders, testDataRegistry, profiles]
+  );
+
+  const testWithdrawalsList = useMemo(
+    () =>
+      withdrawals
+        .map((withdrawal) => ({
+          withdrawal,
+          reason: getWithdrawalTestReason(withdrawal, testDataRegistry, profiles)
+        }))
+        .filter((item): item is { withdrawal: WithdrawalRequest; reason: string } => Boolean(item.reason)),
+    [withdrawals, testDataRegistry, profiles]
+  );
+
+  const testProductsList = useMemo(
+    () =>
+      products
+        .map((product) => ({ product, reason: getProductTestReason(product, testDataRegistry) }))
+        .filter((item): item is { product: Product; reason: string } => Boolean(item.reason)),
+    [products, testDataRegistry]
+  );
+
+  const totalTestDataCount =
+    testOrdersList.length +
+    testUsersList.length +
+    testWithdrawalsList.length +
+    testProductsList.length;
+
+  const handleToggleTestDataMark = async (
+    kind: TestDataKind,
+    id: string,
+    label: string,
+    currentlyMarked: boolean
+  ) => {
+    if (kind === 'users') {
+      const target = profiles.find((p) => p.id === id);
+      if (target && (target.id === currentUser?.id || isAdminProfile(target))) {
+        showToast('Admin accounts cannot be marked as test data.');
+        return;
+      }
+    }
+    const client = getSupabaseClient();
+    if (!client) return;
+    setBusy(true);
+    try {
+      const nextRegistry = currentlyMarked
+        ? await unmarkRecordAsTestDataInDb(client, testDataRegistry, kind, id)
+        : await markRecordAsTestDataInDb(client, testDataRegistry, kind, id);
+      setTestDataRegistry(nextRegistry);
+      const nextFlag = !currentlyMarked;
+      if (kind === 'orders') {
+        setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, is_test: nextFlag } : o)));
+      } else if (kind === 'users') {
+        setProfiles((prev) => prev.map((p) => (p.id === id ? { ...p, is_test: nextFlag } : p)));
+        if (!nextFlag) {
+          setOrders((prev) => prev.map((o) => (o.buyer_id === id ? { ...o, is_test: false } : o)));
+          setWithdrawals((prev) => prev.map((w) => (w.user_id === id ? { ...w, is_test: false } : w)));
+        }
+      } else if (kind === 'withdrawals') {
+        setWithdrawals((prev) => prev.map((w) => (w.id === id ? { ...w, is_test: nextFlag } : w)));
+      } else if (kind === 'products') {
+        setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, is_test: nextFlag } : p)));
+      }
+      showToast(
+        currentlyMarked
+          ? `Removed test-data mark from ${label}.`
+          : `Marked ${label} as test data.`
+      );
+    } catch (err: any) {
+      showToast(`Failed to update test-data mark: ${err?.message || 'Error'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   
   const resolveSellerName = useCallback(
     (userId: string | null) => {
-      if (!userId) return 'Admin Catalog';
+      if (!userId) return '';
       const p = profiles.find((u) => u.id === userId);
       return p ? p.name : 'Unknown Seller';
     },
@@ -701,6 +834,10 @@ export default function App() {
 
     setBusy(true);
     try {
+      const selectedCourier =
+        couriers.find((c) => c.id === siteSettings.defaultCourierId)?.name ||
+        couriers.find((c) => c.name.toLowerCase().includes('steadfast'))?.name ||
+        'Steadfast';
       const created = await createOrderWithItemInDb(client, {
         buyer_id: currentUser.id,
         product,
@@ -708,24 +845,39 @@ export default function App() {
         sellingPrice,
         deliveryCharge,
         advancePaid,
-        courier: (couriers.find((c) => c.id === siteSettings.defaultCourierId) || couriers[0])?.name || 'Steadfast',
+        courier: selectedCourier,
         trackingId: '',
         customerName: orderCustomerName,
         customerPhone: orderCustomerPhone,
         customerAddress: orderCustomerAddress,
         profitOwnerId: currentUser.id
       });
-      await refreshAllData();
+      const booking = await bookOrderWithCourier(created, {
+        silent: true,
+        productNote: product.title
+      });
+      const finalOrder = booking.updatedOrder;
+      setOrders((prev) => {
+        const exists = prev.some((o) => o.id === finalOrder.id);
+        return exists
+          ? prev.map((o) => (o.id === finalOrder.id ? finalOrder : o))
+          : [finalOrder, ...prev];
+      });
       setOrderCustomerName('');
       setOrderCustomerPhone('');
       setOrderCustomerAddress('');
       setOrderQty('1');
       setOrderAdvancePaid('0');
-      
-      
       setSellerTab('orders');
-      setInspectedOrder(created);
-      showToast(`Order ${shortOrderCode(created.id)} saved to Supabase!`);
+      setInspectedOrder(finalOrder);
+      if (booking.booked) {
+        showToast(
+          `Order ${shortOrderCode(created.id)} created & booked with ${finalOrder.courier} (${finalOrder.tracking_id})!`
+        );
+      } else {
+        showToast(`Order ${shortOrderCode(created.id)} saved (Not booked yet — ${booking.message})`);
+      }
+      void refreshAllData();
     } catch (err: any) {
       showToast(`Failed to create order: ${err?.message || 'Error'}`);
     } finally {
@@ -839,7 +991,140 @@ export default function App() {
     }
   };
 
-  const handleBookCourier = async (order: Order): Promise<boolean> => { if (order.tracking_id) { showToast('This order is already booked with the courier.'); return false; } const courierObj = couriers.find((c) => c.name === order.courier); if (!courierObj || !courierObj.apiKey || !courierObj.secretKey) { showToast('Steadfast API keys are not saved — add them in Courier Settings first.'); return false; } try { const res = await fetch('/api/create-consignment', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ courierName: order.courier, apiKey: courierObj.apiKey, secretKey: courierObj.secretKey, invoice: shortOrderCode(order.id), recipientName: order.customerName, recipientPhone: order.customerPhone, recipientAddress: order.customerAddress, codAmount: Math.max(0, (order.total || 0) - (order.advancePaid || 0)), note: (order.items || []).map((i) => products.find((p) => p.id === i.product_id)?.title || '').filter((t) => t).join(', ') }) }); const data = await res.json(); if (data?.success && data?.consignmentId) { const client = getSupabaseClient(); if (client) { await updateOrderWithWalletSync(client, order, { ...order, tracking_id: data.consignmentId, status: 'Handed Over to Courier' }, products, profiles); } await refreshAllData(); setInspectedOrder({ ...order, tracking_id: data.consignmentId, status: 'Handed Over to Courier' }); showToast(data?.message || `Booked with Steadfast: ${data.consignmentId}`); return true; } showToast(data?.message || 'Courier booking failed.'); return false; } catch { showToast('Courier API unavailable — try again.'); return false; } }; const autoSyncedRef = useRef(false); useEffect(() => { if (autoSyncedRef.current) return; if (!currentUser || orders.length === 0 || couriers.length === 0) return; const withTracking = orders.filter((o) => o.tracking_id); if (withTracking.length === 0) return; autoSyncedRef.current = true; withTracking.forEach((o) => { const c = couriers.find((x) => x.name === o.courier); if (!c?.apiKey) return; void handleSyncOrderTracking(o, true); }); }, [currentUser, orders, couriers]); // Admin: Save Couriers list to site_settings
+  const bookOrderWithCourier = async (
+    order: Order,
+    options?: { silent?: boolean; productNote?: string }
+  ): Promise<{ booked: boolean; updatedOrder: Order; message: string }> => {
+    if ((order.tracking_id || '').trim()) {
+      const msg = 'This order is already booked with the courier.';
+      if (!options?.silent) showToast(msg);
+      return { booked: false, updatedOrder: order, message: msg };
+    }
+
+    const targetCourierName = (order.courier || '').trim() || 'Steadfast';
+    const courierObj =
+      couriers.find((c) => c.name.toLowerCase() === targetCourierName.toLowerCase()) ||
+      couriers.find((c) => c.name.toLowerCase().includes('steadfast'));
+
+    if (!targetCourierName.toLowerCase().includes('steadfast')) {
+      const msg = `Auto-booking is only enabled for Steadfast (${targetCourierName} kept as Not booked yet).`;
+      if (!options?.silent) showToast(msg);
+      return { booked: false, updatedOrder: order, message: msg };
+    }
+
+    const apiKey = (courierObj?.apiKey || '').trim();
+    const secretKey = (courierObj?.secretKey || '').trim();
+    if (!apiKey || !secretKey) {
+      const msg = 'Steadfast API keys are not saved — add them in Courier Settings to book.';
+      if (!options?.silent) showToast(msg);
+      return { booked: false, updatedOrder: order, message: msg };
+    }
+
+    const noteText =
+      options?.productNote ||
+      [
+        ...(order.items || []).map((i) => products.find((p) => p.id === i.product_id)?.title || '').filter(Boolean),
+        order.giftNote || ''
+      ]
+        .filter(Boolean)
+        .join(' — ');
+
+    try {
+      const res = await fetch('/api/create-consignment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          courierName: targetCourierName,
+          apiKey,
+          secretKey,
+          invoice: shortOrderCode(order.id),
+          recipientName: order.customerName,
+          recipientPhone: order.customerPhone,
+          recipientAddress: order.customerAddress,
+          codAmount: computeOrderTotal(order),
+          note: noteText
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      const consignmentId = String(data?.consignmentId || data?.trackingCode || '').trim();
+      if (data?.success && consignmentId) {
+        const trackingUrl =
+          (typeof data?.trackingUrl === 'string' && data.trackingUrl.trim()) ||
+          `https://steadfast.com.bd/t/${encodeURIComponent(consignmentId)}`;
+        const updatedOrder: Order = {
+          ...order,
+          courier: targetCourierName,
+          tracking_id: consignmentId,
+          consignmentId,
+          trackingUrl,
+          status: 'Handed Over to Courier'
+        };
+        const client = getSupabaseClient();
+        if (client) {
+          try {
+            await updateOrderWithWalletSync(client, order, updatedOrder, products, profiles);
+          } catch {
+            // Fallback direct update so consignment ID and status are always persisted
+            await client
+              .from('orders')
+              .update({
+                courier: targetCourierName,
+                tracking_id: consignmentId,
+                status: 'Handed Over to Courier'
+              })
+              .eq('id', order.id);
+          }
+        }
+        setOrders((prev) => {
+          const exists = prev.some((o) => o.id === updatedOrder.id);
+          return exists
+            ? prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
+            : [updatedOrder, ...prev];
+        });
+        setInspectedOrder((prev) => (prev && prev.id === updatedOrder.id ? updatedOrder : prev));
+        const msg = data?.message || `Booked with Steadfast: ${consignmentId}`;
+        if (!options?.silent) showToast(msg);
+        return { booked: true, updatedOrder, message: msg };
+      }
+      const failMsg = data?.message || 'Courier booking failed.';
+      if (!options?.silent) showToast(failMsg);
+      return { booked: false, updatedOrder: order, message: failMsg };
+    } catch {
+      const errMsg = 'Courier API unavailable — try again.';
+      if (!options?.silent) showToast(errMsg);
+      return { booked: false, updatedOrder: order, message: errMsg };
+    }
+  };
+
+  const handleBookCourier = async (order: Order): Promise<boolean> => {
+    setBookingOrderId(order.id);
+    try {
+      const result = await bookOrderWithCourier(order, { silent: false });
+      if (result.booked) {
+        setInspectedOrder((prev) => (prev && prev.id === order.id ? result.updatedOrder : prev));
+        void refreshAllData();
+      }
+      return result.booked;
+    } finally {
+      setBookingOrderId((prev) => (prev === order.id ? null : prev));
+    }
+  };
+
+  const autoSyncedRef = useRef(false);
+  useEffect(() => {
+    if (autoSyncedRef.current) return;
+    if (!currentUser || orders.length === 0 || couriers.length === 0) return;
+    const withTracking = orders.filter((o) => o.tracking_id);
+    if (withTracking.length === 0) return;
+    autoSyncedRef.current = true;
+    withTracking.forEach((o) => {
+      const c = couriers.find((x) => x.name === o.courier);
+      if (!c?.apiKey) return;
+      void handleSyncOrderTracking(o, true);
+    });
+  }, [currentUser, orders, couriers]);
+
+  // Admin: Save Couriers list to site_settings
   const saveCouriersToDb = async (nextCouriers: CourierOption[], toastText: string) => {
     const client = getSupabaseClient();
     if (!client) return;
@@ -928,6 +1213,133 @@ export default function App() {
     }
   };
 
+  // Admin: Catalogs / Categories one-by-one add, edit, remove (supports Bengali names with spaces)
+  const handleAddCatalog = async () => {
+    const trimmed = newCatalogName.trim();
+    if (!trimmed) {
+      showToast('Please enter a catalog name.');
+      return;
+    }
+    const currentCategories = siteContent.categories || [];
+    if (currentCategories.some((c) => c.trim().toLowerCase() === trimmed.toLowerCase())) {
+      showToast('This catalog already exists.');
+      return;
+    }
+    const nextCategories = [...currentCategories, trimmed];
+    const nextSiteContent: SiteContent = {
+      ...siteContent,
+      categories: nextCategories
+    };
+    setSiteContent(nextSiteContent);
+    setNewCatalogName('');
+
+    const client = getSupabaseClient();
+    if (!client) return;
+    setBusy(true);
+    try {
+      await upsertSiteSetting(client, 'site_content', JSON.stringify(nextSiteContent));
+      showToast(`Catalog "${trimmed}" added.`);
+    } catch (err: any) {
+      setSiteContent(siteContent);
+      setNewCatalogName(trimmed);
+      showToast(`Failed to add catalog: ${err?.message || 'Error'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveEditedCatalog = async (index: number) => {
+    const trimmed = editingCatalogValue.trim();
+    const currentCategories = siteContent.categories || [];
+    const oldName = currentCategories[index];
+    if (oldName === undefined) {
+      setEditingCatalogIndex(null);
+      setEditingCatalogValue('');
+      return;
+    }
+    if (!trimmed) {
+      showToast('Catalog name cannot be empty.');
+      return;
+    }
+    if (
+      currentCategories.some(
+        (c, idx) => idx !== index && c.trim().toLowerCase() === trimmed.toLowerCase()
+      )
+    ) {
+      showToast('Another catalog already has this name.');
+      return;
+    }
+    if (trimmed === oldName) {
+      setEditingCatalogIndex(null);
+      setEditingCatalogValue('');
+      return;
+    }
+
+    const nextCategories = currentCategories.map((c, idx) => (idx === index ? trimmed : c));
+    const nextSiteContent: SiteContent = {
+      ...siteContent,
+      categories: nextCategories
+    };
+    setSiteContent(nextSiteContent);
+    setEditingCatalogIndex(null);
+    setEditingCatalogValue('');
+    if (adminCatalogFilter === oldName) setAdminCatalogFilter(trimmed);
+    if (categoryFilter === oldName) setCategoryFilter(trimmed);
+
+    const client = getSupabaseClient();
+    if (!client) return;
+    setBusy(true);
+    try {
+      await upsertSiteSetting(client, 'site_content', JSON.stringify(nextSiteContent));
+      if (products.some((p) => p.category === oldName)) {
+        await client.from('products').update({ category: trimmed }).eq('category', oldName);
+        setProducts((prev) =>
+          prev.map((p) => (p.category === oldName ? { ...p, category: trimmed } : p))
+        );
+      }
+      showToast(`Catalog renamed to "${trimmed}".`);
+    } catch (err: any) {
+      setSiteContent(siteContent);
+      showToast(`Failed to rename catalog: ${err?.message || 'Error'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveCatalog = async (index: number) => {
+    const currentCategories = siteContent.categories || [];
+    if (currentCategories.length <= 1) {
+      showToast('Keep at least one catalog.');
+      return;
+    }
+    const removedName = currentCategories[index];
+    const nextCategories = currentCategories.filter((_, idx) => idx !== index);
+    const nextSiteContent: SiteContent = {
+      ...siteContent,
+      categories: nextCategories
+    };
+    setSiteContent(nextSiteContent);
+    if (editingCatalogIndex === index) {
+      setEditingCatalogIndex(null);
+      setEditingCatalogValue('');
+    }
+    if (adminCatalogFilter === removedName) setAdminCatalogFilter('All');
+    if (categoryFilter === removedName) setCategoryFilter('All');
+
+    const client = getSupabaseClient();
+    if (!client) return;
+    setBusy(true);
+    try {
+      await upsertSiteSetting(client, 'site_content', JSON.stringify(nextSiteContent));
+      showToast(`Catalog "${removedName}" removed.`);
+    } catch (err: any) {
+      setSiteContent(siteContent);
+      showToast(`Failed to remove catalog: ${err?.message || 'Error'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // Admin: Save Site Content to site_settings
   const handleSaveSiteContent = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -935,9 +1347,22 @@ export default function App() {
     if (!client) return;
     setBusy(true);
     try {
-      await upsertSiteSetting(client, 'site_content', JSON.stringify(siteContent));
-      if (siteContent.supportPhone) {
-        await upsertSiteSetting(client, 'support_phone', siteContent.supportPhone);
+      const pendingCatalog = newCatalogName.trim();
+      const currentCats = siteContent.categories || [];
+      const finalCategories =
+        pendingCatalog &&
+        !currentCats.some((c) => c.trim().toLowerCase() === pendingCatalog.toLowerCase())
+          ? [...currentCats, pendingCatalog]
+          : currentCats;
+      const contentToSave: SiteContent = {
+        ...siteContent,
+        categories: finalCategories
+      };
+      setSiteContent(contentToSave);
+      if (pendingCatalog) setNewCatalogName('');
+      await upsertSiteSetting(client, 'site_content', JSON.stringify(contentToSave));
+      if (contentToSave.supportPhone) {
+        await upsertSiteSetting(client, 'support_phone', contentToSave.supportPhone);
       }
       await refreshAllData();
       showToast('Site content saved to Supabase!');
@@ -1057,6 +1482,7 @@ export default function App() {
     { tab: 'payouts', label: 'Payouts', icon: Wallet, badge: withdrawals.length },
     { tab: 'users', label: 'Users', icon: Users, badge: profiles.length },
     { tab: 'messages', label: 'Messages', icon: MessageCircle, badge: messages.length },
+    { tab: 'test-data', label: 'Test Data', icon: FlaskConical, badge: totalTestDataCount },
     { tab: 'settings', label: 'Site Settings', icon: Settings }
   ];
 
@@ -1318,7 +1744,7 @@ export default function App() {
             {sellerTab === 'catalog' && (
               <div className="space-y-7">
                 <HeroSection siteSettings={siteSettings} siteContent={siteContent} />
-                <DailySection />{siteSettings.noticeVisible && (siteSettings.noticeText || '').trim() && (<section className="bg-amber-50 border border-amber-200 rounded-3xl px-5 py-4 shadow-sm"><p className="text-[11px] font-bold uppercase tracking-[0.2em] text-amber-700">Notice Board</p>{siteSettings.noticeTitle ? (<h3 className="mt-1 text-base font-bold text-[#083b28]">{siteSettings.noticeTitle}</h3>) : null}<p className="mt-1 text-sm leading-relaxed text-stone-800 whitespace-pre-line">{siteSettings.noticeText}</p></section>)}
+                <DailySection />{siteSettings.noticeVisible && (siteSettings.noticeText || '').trim() && (<section className="bg-amber-50 border border-amber-200 rounded-3xl px-5 py-4 shadow-sm"><p className="text-[11px] font-bold uppercase tracking-[0.2em] text-amber-700">Notice Board</p>{siteSettings.noticeTitle ? (<h3 className="mt-1 text-base font-bold text-[#083b28]">{siteSettings.noticeTitle}</h3>) : null}<p className="mt-1 text-sm leading-relaxed text-stone-800 whitespace-pre-line">{splitTextWithLinks(siteSettings.noticeText).map((seg, idx) => seg.type === 'link' && seg.href ? (<a key={idx} href={seg.href} target="_blank" rel="noopener noreferrer" className="text-[#0d5c3f] underline underline-offset-2 hover:text-[#083b28] break-all font-medium">{seg.text}</a>) : (<React.Fragment key={idx}>{seg.text}</React.Fragment>))}</p></section>)}
 
                 <div className="bg-white rounded-3xl border border-[#e6dfd0] p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
                   <div>
@@ -1370,7 +1796,7 @@ export default function App() {
                           key={product.id}
                           className="bg-white rounded-3xl border border-[#e6dfd0] overflow-hidden shadow-sm hover:shadow-md transition-all flex flex-col"
                         >
-                          <div className="h-48 bg-[#f4efe4] relative overflow-hidden">
+                          <div className="bg-[#f4efe4] relative overflow-hidden">
                             {product.image_url || product.drive_image_url ? (
                               <img
                                 src={product.image_url || product.drive_image_url}
@@ -1383,42 +1809,47 @@ export default function App() {
                                     e.currentTarget.src = product.drive_image_url;
                                   }
                                 }}
-                                className="w-full h-full object-cover"
+                                className="block max-w-full h-auto mx-auto"
                               />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center text-stone-600 text-xs font-semibold islamic-pattern-light">
+                              <div className="w-full h-36 flex items-center justify-center text-stone-600 text-xs font-semibold islamic-pattern-light">
                                 No Image
                               </div>
                             )}
                             <span className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-white/95 border border-[#e6dfd0] text-[10px] font-bold text-[#083b28] shadow-xs">
                               {product.status}
                             </span>
-                            {product.drive_link && (
-                              <a
-                                href={product.drive_link}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={(e) => e.stopPropagation()}
-                                className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-white/95 hover:bg-white border border-[#e6dfd0] text-[10px] font-bold text-[#0d5c3f] inline-flex items-center gap-1 shadow-xs"
-                              >
-                                Drive Photo <ExternalLink className="w-3 h-3" />
-                              </a>
-                            )}
                             {product.uploaded_image_url && product.drive_image_url && (
-                              <a
-                                href={product.drive_link || product.drive_image_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title="Open Google Drive Photo"
-                                onClick={(e) => e.stopPropagation()}
-                                className="absolute bottom-2.5 right-2.5 w-11 h-11 rounded-xl overflow-hidden border-2 border-white shadow-md bg-white"
-                              >
-                                <img
-                                  src={product.drive_image_url}
-                                  alt={`${product.title} — Drive`}
-                                  className="w-full h-full object-cover"
-                                />
-                              </a>
+                              <div className="border-t border-[#e6dfd0] bg-[#faf7f0]">
+                                <a
+                                  href={product.drive_link || product.drive_image_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title="Open Google Drive Photo"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="block"
+                                >
+                                  <img
+                                    src={product.drive_image_url}
+                                    alt={`${product.title} — Drive`}
+                                    className="block max-w-full h-auto mx-auto"
+                                  />
+                                </a>
+                              </div>
+                            )}
+                            {product.drive_link && (
+                              <div className="px-3.5 py-2 bg-[#faf7f0] border-t border-[#e6dfd0] flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold text-stone-600">Google Drive</span>
+                                <a
+                                  href={product.drive_link}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="text-[11px] font-bold text-[#0d5c3f] hover:text-[#083b28] inline-flex items-center gap-1"
+                                >
+                                  Drive Photo <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </div>
                             )}
                           </div>
                           <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
@@ -1732,7 +2163,20 @@ export default function App() {
                               </td>
                               <td className="py-4 px-4 align-top" onClick={(e) => e.stopPropagation()}>
                                 {!consignmentId && !trackingUrl ? (
-                                  <span className="text-xs text-stone-500 italic">Not booked yet</span>
+                                  <div className="space-y-1.5">
+                                    <span className="text-xs text-stone-500 italic block">Not booked yet</span>
+                                    {(!order.courier || order.courier.toLowerCase().includes('steadfast')) && (
+                                      <button
+                                        type="button"
+                                        disabled={bookingOrderId === order.id}
+                                        onClick={() => void handleBookCourier(order)}
+                                        className="px-2.5 py-1 rounded-lg bg-[#c9a227] hover:bg-[#b08d1f] disabled:opacity-60 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                                      >
+                                        <Truck className="w-3 h-3" />
+                                        {bookingOrderId === order.id ? 'Booking...' : 'Book courier'}
+                                      </button>
+                                    )}
+                                  </div>
                                 ) : (
                                   <div className="space-y-1 text-xs">
                                     <div className="font-mono text-stone-900 font-semibold break-all">
@@ -2042,7 +2486,7 @@ export default function App() {
             {adminTab === 'catalog' && (
               <div className="space-y-7">
                 <HeroSection siteSettings={siteSettings} siteContent={siteContent} />
-                <DailySection />{siteSettings.noticeVisible && (siteSettings.noticeText || '').trim() && (<section className="bg-amber-50 border border-amber-200 rounded-3xl px-5 py-4 shadow-sm"><p className="text-[11px] font-bold uppercase tracking-[0.2em] text-amber-700">Notice Board</p>{siteSettings.noticeTitle ? (<h3 className="mt-1 text-base font-bold text-[#083b28]">{siteSettings.noticeTitle}</h3>) : null}<p className="mt-1 text-sm leading-relaxed text-stone-800 whitespace-pre-line">{siteSettings.noticeText}</p></section>)}
+                <DailySection />{siteSettings.noticeVisible && (siteSettings.noticeText || '').trim() && (<section className="bg-amber-50 border border-amber-200 rounded-3xl px-5 py-4 shadow-sm"><p className="text-[11px] font-bold uppercase tracking-[0.2em] text-amber-700">Notice Board</p>{siteSettings.noticeTitle ? (<h3 className="mt-1 text-base font-bold text-[#083b28]">{siteSettings.noticeTitle}</h3>) : null}<p className="mt-1 text-sm leading-relaxed text-stone-800 whitespace-pre-line">{splitTextWithLinks(siteSettings.noticeText).map((seg, idx) => seg.type === 'link' && seg.href ? (<a key={idx} href={seg.href} target="_blank" rel="noopener noreferrer" className="text-[#0d5c3f] underline underline-offset-2 hover:text-[#083b28] break-all font-medium">{seg.text}</a>) : (<React.Fragment key={idx}>{seg.text}</React.Fragment>))}</p></section>)}
 
                 <div className="flex flex-wrap justify-between items-center gap-3">
                   <div>
@@ -2058,17 +2502,169 @@ export default function App() {
                   </button>
                 </div>
 
-                {products.length === 0 ? (
+                <div className="bg-white rounded-3xl border border-[#e6dfd0] p-5 shadow-sm space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-[#083b28]">
+                        Catalogs ({siteContent.categories.length})
+                      </h3>
+                      <p className="text-xs text-stone-600">
+                        Add catalogs one by one with separate Bengali names (spaces supported).
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      type="text"
+                      value={newCatalogName}
+                      onChange={(e) => setNewCatalogName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleAddCatalog();
+                        }
+                      }}
+                      placeholder="নতুন ক্যাটালগের নাম লিখুন (যেমন: কাস্টম গিফট বক্স)"
+                      className="flex-1 px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm text-stone-900 placeholder:text-stone-500 focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy || !newCatalogName.trim()}
+                      onClick={() => void handleAddCatalog()}
+                      className="px-4 py-2.5 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-4 h-4" /> Add Catalog
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {siteContent.categories.map((cat, idx) => {
+                      const count = products.filter((p) => p.category === cat).length;
+                      const isEditing = editingCatalogIndex === idx;
+                      const isActiveFilter = adminCatalogFilter === cat;
+                      return (
+                        <div
+                          key={`${cat}-${idx}`}
+                          className={`px-4 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
+                            isActiveFilter
+                              ? 'bg-emerald-50 border-[#0d5c3f]/40'
+                              : 'bg-[#faf7f0] border-[#e6dfd0]'
+                          }`}
+                        >
+                          {isEditing ? (
+                            <div className="flex-1 flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                value={editingCatalogValue}
+                                onChange={(e) => setEditingCatalogValue(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleSaveEditedCatalog(idx);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingCatalogIndex(null);
+                                    setEditingCatalogValue('');
+                                  }
+                                }}
+                                className="flex-1 min-w-[180px] px-3 py-1.5 bg-white border border-[#0d5c3f] rounded-lg text-sm text-stone-900 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleSaveEditedCatalog(idx)}
+                                className="px-3 py-1.5 rounded-lg bg-[#0d5c3f] hover:bg-[#09442e] text-white text-xs font-semibold cursor-pointer"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCatalogIndex(null);
+                                  setEditingCatalogValue('');
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-white border border-[#dfd7c5] text-stone-700 text-xs font-semibold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAdminCatalogFilter((prev) => (prev === cat ? 'All' : cat))
+                                }
+                                className="text-left flex items-center gap-2.5 cursor-pointer"
+                              >
+                                <span className="text-sm font-semibold text-[#083b28] whitespace-pre-wrap">
+                                  {cat}
+                                </span>
+                                <span className="text-[11px] text-stone-600 font-mono">
+                                  ({count})
+                                </span>
+                              </button>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setEditingCatalogIndex(idx);
+                                    setEditingCatalogValue(cat);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-white border border-[#dfd7c5] hover:bg-[#f4efe4] text-stone-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" /> Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy || siteContent.categories.length <= 1}
+                                  onClick={() => void handleRemoveCatalog(idx)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {adminCatalogFilter !== 'All' && (
+                    <div className="flex items-center justify-between text-xs text-stone-700 pt-1">
+                      <span>
+                        Showing products in: <strong className="text-[#083b28]">{adminCatalogFilter}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAdminCatalogFilter('All')}
+                        className="font-semibold text-[#0d5c3f] hover:underline cursor-pointer"
+                      >
+                        Show all products
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {visibleAdminProducts.length === 0 ? (
                   <div className="bg-white rounded-3xl border border-[#e6dfd0] p-12 text-center text-sm text-stone-600 shadow-sm">
-                    No products in Supabase yet. Click <strong className="text-stone-900">Add Product</strong> to create your first item.
+                    {products.length === 0 ? (
+                      <>
+                        No products in Supabase yet. Click <strong className="text-stone-900">Add Product</strong> to create your first item.
+                      </>
+                    ) : (
+                      <>No products in this catalog yet.</>
+                    )}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-                    {products.map((product) => {
+                    {visibleAdminProducts.map((product) => {
                       const profit = Math.max(0, Number(product.mrp) - Number(product.price));
                       return (
                         <div key={product.id} className="bg-white rounded-3xl border border-[#e6dfd0] overflow-hidden shadow-sm flex flex-col">
-                          <div className="h-44 bg-[#f4efe4] relative overflow-hidden">
+                          <div className="bg-[#f4efe4] relative overflow-hidden">
                             {product.image_url || product.drive_image_url ? (
                               <img
                                 src={product.image_url || product.drive_image_url}
@@ -2081,49 +2677,61 @@ export default function App() {
                                     e.currentTarget.src = product.drive_image_url;
                                   }
                                 }}
-                                className="w-full h-full object-cover"
+                                className="block max-w-full h-auto mx-auto"
                               />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center text-stone-600 text-xs font-semibold islamic-pattern-light">
+                              <div className="w-full h-36 flex items-center justify-center text-stone-600 text-xs font-semibold islamic-pattern-light">
                                 No Image
                               </div>
                             )}
                             <span className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-white/95 border border-[#e6dfd0] text-[10px] font-bold text-[#083b28] shadow-xs">
                               {product.status}
                             </span>
-                            {product.drive_link && (
-                              <a
-                                href={product.drive_link}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={(e) => e.stopPropagation()}
-                                className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-white/95 hover:bg-white border border-[#e6dfd0] text-[10px] font-bold text-[#0d5c3f] inline-flex items-center gap-1 shadow-xs"
-                              >
-                                Drive Photo <ExternalLink className="w-3 h-3" />
-                              </a>
-                            )}
                             {product.uploaded_image_url && product.drive_image_url && (
-                              <a
-                                href={product.drive_link || product.drive_image_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title="Open Google Drive Photo"
-                                onClick={(e) => e.stopPropagation()}
-                                className="absolute bottom-2.5 right-2.5 w-11 h-11 rounded-xl overflow-hidden border-2 border-white shadow-md bg-white"
-                              >
-                                <img
-                                  src={product.drive_image_url}
-                                  alt={`${product.title} — Drive`}
-                                  className="w-full h-full object-cover"
-                                />
-                              </a>
+                              <div className="border-t border-[#e6dfd0] bg-[#faf7f0]">
+                                <a
+                                  href={product.drive_link || product.drive_image_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title="Open Google Drive Photo"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="block"
+                                >
+                                  <img
+                                    src={product.drive_image_url}
+                                    alt={`${product.title} — Drive`}
+                                    className="block max-w-full h-auto mx-auto"
+                                  />
+                                </a>
+                              </div>
+                            )}
+                            {product.drive_link && (
+                              <div className="px-3.5 py-2 bg-[#faf7f0] border-t border-[#e6dfd0] flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold text-stone-600">Google Drive</span>
+                                <a
+                                  href={product.drive_link}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="text-[11px] font-bold text-[#0d5c3f] hover:text-[#083b28] inline-flex items-center gap-1"
+                                >
+                                  Drive Photo <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </div>
                             )}
                           </div>
                           <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                             <div className="space-y-1">
-                              <span className="text-[10px] font-bold uppercase text-stone-700">
-                                {product.category} • {resolveSellerName(product.seller_id)}
-                              </span>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-bold uppercase text-stone-700">
+                                  {product.category}
+                                </span>
+                                {getProductTestReason(product, testDataRegistry) && (
+                                  <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-bold uppercase">
+                                    TEST
+                                  </span>
+                                )}
+                              </div>
                               <h3 className="text-base font-bold text-[#083b28]">{product.title}</h3>
                               <div className="flex flex-wrap gap-2 pt-2 text-xs font-mono tabular-nums">
                                 <span className="px-2.5 py-1 rounded-lg bg-[#faf7f0] border border-[#e6dfd0] text-stone-900">Reseller: ৳{product.price}</span>
@@ -2131,7 +2739,7 @@ export default function App() {
                                 <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[#083b28] font-bold">Profit: ৳{profit}</span>
                               </div>
                             </div>
-                            <div className="flex gap-2">
+                            <div className="flex flex-wrap gap-2">
                               <button
                                 type="button"
                                 onClick={() => setEditProductModal(product)}
@@ -2141,23 +2749,27 @@ export default function App() {
                               </button>
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  const client = getSupabaseClient();
-                                  if (!client) return;
-                                  setBusy(true);
-                                  try {
-                                    await deleteProductInDb(client, product.id);
-                                    await refreshAllData();
-                                    showToast('Product deleted.');
-                                  } catch (err: any) {
-                                    showToast(`Delete failed: ${err?.message || 'Error'}`);
-                                  } finally {
-                                    setBusy(false);
-                                  }
-                                }}
-                                className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold cursor-pointer"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleToggleTestDataMark(
+                                    'products',
+                                    product.id,
+                                    product.title,
+                                    testDataRegistry.products.includes(product.id)
+                                  )
+                                }
+                                className="py-2 px-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <FlaskConical className="w-3.5 h-3.5" />
+                                {testDataRegistry.products.includes(product.id) ? 'Unmark test' : 'Mark as test data'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setPendingDelete({ kind: 'product', product })}
+                                className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" /> Delete
                               </button>
                             </div>
                           </div>
@@ -2523,7 +3135,23 @@ export default function App() {
                               </td>
                               <td className="py-4 px-4 align-top">
                                 {!consignmentId && !trackingUrl ? (
-                                  <span className="text-xs text-stone-500 italic">Not booked yet</span>
+                                  <div className="space-y-1.5">
+                                    <span className="text-xs text-stone-500 italic block">Not booked yet</span>
+                                    {(!order.courier || order.courier.toLowerCase().includes('steadfast')) && (
+                                      <button
+                                        type="button"
+                                        disabled={bookingOrderId === order.id}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleBookCourier(order);
+                                        }}
+                                        className="px-2.5 py-1 rounded-lg bg-[#c9a227] hover:bg-[#b08d1f] disabled:opacity-60 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                                      >
+                                        <Truck className="w-3 h-3" />
+                                        {bookingOrderId === order.id ? 'Booking...' : 'Book courier'}
+                                      </button>
+                                    )}
+                                  </div>
                                 ) : (
                                   <div className="space-y-1 text-xs">
                                     <div className="font-mono text-stone-900 font-semibold break-all">
@@ -2563,7 +3191,12 @@ export default function App() {
                                 </span>
                               </td>
                               <td className="py-4 px-4 align-top text-right">
-                                <div className="inline-flex items-center gap-1.5">
+                                <div className="inline-flex flex-wrap justify-end items-center gap-1.5">
+                                  {getOrderTestReason(order, testDataRegistry, profiles) && (
+                                    <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-bold uppercase">
+                                      TEST
+                                    </span>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => setEditOrderModal(order)}
@@ -2573,23 +3206,27 @@ export default function App() {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={async () => {
-                                      const client = getSupabaseClient();
-                                      if (!client) return;
-                                      setBusy(true);
-                                      try {
-                                        await deleteOrderInDb(client, order, products, profiles);
-                                        await refreshAllData();
-                                        showToast('Order deleted.');
-                                      } catch (err: any) {
-                                        showToast(`Delete failed: ${err?.message || 'Error'}`);
-                                      } finally {
-                                        setBusy(false);
-                                      }
-                                    }}
-                                    className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void handleToggleTestDataMark(
+                                        'orders',
+                                        order.id,
+                                        shortOrderCode(order.id),
+                                        testDataRegistry.orders.includes(order.id)
+                                      )
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <FlaskConical className="w-3.5 h-3.5" />
+                                    {testDataRegistry.orders.includes(order.id) ? 'Unmark test' : 'Mark as test data'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => setPendingDelete({ kind: 'order', order })}
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" /> Delete
                                   </button>
                                 </div>
                               </td>
@@ -2654,6 +3291,14 @@ export default function App() {
                                 className="px-3.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold"
                               >
                                 Reject
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setPendingDelete({ kind: 'user', profile: seller })}
+                                className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" /> Delete
                               </button>
                             </div>
                           </td>
@@ -2744,6 +3389,30 @@ export default function App() {
                                 >
                                   Edit
                                 </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleToggleTestDataMark(
+                                      'withdrawals',
+                                      wdr.id,
+                                      shortWithdrawalCode(wdr.id),
+                                      testDataRegistry.withdrawals.includes(wdr.id)
+                                    )
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <FlaskConical className="w-3.5 h-3.5" />
+                                  {testDataRegistry.withdrawals.includes(wdr.id) ? 'Unmark test' : 'Mark as test data'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setPendingDelete({ kind: 'withdrawal', withdrawal: wdr })}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                                </button>
                               </div>
                             </td>
                           </tr>
@@ -2821,11 +3490,13 @@ export default function App() {
                         <th className="py-3 px-6">Name &amp; Email</th>
                         <th className="py-3 px-6">Shop &amp; Phone</th>
                         <th className="py-3 px-6">Role &amp; Status</th>
-                        <th className="py-3 px-6 text-right">Edit</th>
+                        <th className="py-3 px-6 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#ece5d5]">
-                      {profiles.map((p) => (
+                      {profiles.map((p) => {
+                        const isSelf = p.id === currentUser.id;
+                        return (
                         <tr key={p.id}>
                           <td className="py-4 px-6">
                             <span className="font-bold text-stone-900 block">{p.name}</span>
@@ -2852,16 +3523,51 @@ export default function App() {
                             </span>
                           </td>
                           <td className="py-4 px-6 text-right">
-                            <button
-                              type="button"
-                              onClick={() => setEditProfileModal(p)}
-                              className="px-3 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-xs font-semibold text-stone-900"
-                            >
-                              Edit Profile
-                            </button>
+                            <div className="inline-flex flex-wrap justify-end items-center gap-1.5">
+                              {getUserTestReason(p, testDataRegistry) && (
+                                <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-bold uppercase">
+                                  TEST
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setEditProfileModal(p)}
+                                className="px-3 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-xs font-semibold text-stone-900 cursor-pointer"
+                              >
+                                Edit Profile
+                              </button>
+                              {!isSelf && !isAdminProfile(p) && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleToggleTestDataMark(
+                                      'users',
+                                      p.id,
+                                      p.name,
+                                      testDataRegistry.users.includes(p.id)
+                                    )
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <FlaskConical className="w-3.5 h-3.5" />
+                                  {testDataRegistry.users.includes(p.id) ? 'Unmark test' : 'Mark as test data'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busy || isSelf}
+                                title={isSelf ? 'You cannot delete your own active admin account' : `Permanently delete ${p.name}`}
+                                onClick={() => setPendingDelete({ kind: 'user', profile: p })}
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" /> Delete
+                              </button>
+                            </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}
@@ -2882,6 +3588,318 @@ export default function App() {
                 onSendMessage={handleSendMessage}
                 onRefresh={() => refreshAllData()}
               />
+            )}
+
+            {/* ADMIN: TEST DATA CLEANUP (ADMIN ONLY) */}
+            {adminTab === 'test-data' && isAdmin && (
+              <div className="space-y-6">
+                <div className="bg-white rounded-3xl border border-[#e6dfd0] p-6 shadow-sm space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <h2 className="text-2xl font-bold text-[#083b28] flex items-center gap-2">
+                        <FlaskConical className="w-5 h-5 text-[#c9a227]" /> Test Data ({totalTestDataCount})
+                      </h2>
+                      <p className="text-xs text-stone-600 mt-1 max-w-2xl">
+                        Only records auto-flagged with a TEST marker or manually marked as test data appear below. Deleting from this section permanently removes ONLY test data from Supabase — real orders, real users, real withdrawals, real products, couriers, and site settings are never touched.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy || totalTestDataCount === 0}
+                      onClick={() => setPendingDelete({ kind: 'all-test-data' })}
+                      className="px-4 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" /> Delete all test data ({totalTestDataCount})
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                    <div className="p-3 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0]">
+                      <span className="text-[11px] font-medium text-stone-700 block">Test Orders</span>
+                      <span className="text-lg font-bold font-mono tabular-nums text-[#083b28]">{testOrdersList.length}</span>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0]">
+                      <span className="text-[11px] font-medium text-stone-700 block">Test Users</span>
+                      <span className="text-lg font-bold font-mono tabular-nums text-[#083b28]">{testUsersList.length}</span>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0]">
+                      <span className="text-[11px] font-medium text-stone-700 block">Test Withdrawals</span>
+                      <span className="text-lg font-bold font-mono tabular-nums text-[#083b28]">{testWithdrawalsList.length}</span>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0]">
+                      <span className="text-[11px] font-medium text-stone-700 block">Test Products</span>
+                      <span className="text-lg font-bold font-mono tabular-nums text-[#083b28]">{testProductsList.length}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Test Orders */}
+                <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
+                  <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
+                    <h3 className="text-base font-bold text-[#083b28]">Test Orders ({testOrdersList.length})</h3>
+                  </div>
+                  {testOrdersList.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-stone-600">No test orders found.</div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
+                          <th className="py-3 px-6">Order</th>
+                          <th className="py-3 px-6">Customer &amp; Total</th>
+                          <th className="py-3 px-6">Why it is test data</th>
+                          <th className="py-3 px-6 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#ece5d5]">
+                        {testOrdersList.map(({ order, reason }) => (
+                          <tr key={order.id}>
+                            <td className="py-3.5 px-6">
+                              <span className="font-bold font-mono text-stone-900 block">{shortOrderCode(order.id)}</span>
+                              <span className="text-xs text-stone-600">{new Date(order.created_at).toLocaleDateString()}</span>
+                            </td>
+                            <td className="py-3.5 px-6">
+                              <span className="font-semibold text-stone-900 block">{order.customerName}</span>
+                              <span className="text-xs font-mono text-stone-600">
+                                {order.customerPhone || '—'} • ৳{computeOrderTotal(order)}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-6">
+                              <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold inline-block">
+                                {reason}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-6 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                {testDataRegistry.orders.includes(order.id) && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void handleToggleTestDataMark('orders', order.id, shortOrderCode(order.id), true)
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-800 text-xs font-semibold cursor-pointer"
+                                  >
+                                    Unmark
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setPendingDelete({ kind: 'order', order, testOnly: true })}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+
+                {/* Test Users / Sellers */}
+                <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
+                  <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
+                    <h3 className="text-base font-bold text-[#083b28]">Test Users / Sellers ({testUsersList.length})</h3>
+                  </div>
+                  {testUsersList.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-stone-600">No test users or sellers found.</div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
+                          <th className="py-3 px-6">User / Seller</th>
+                          <th className="py-3 px-6">Shop &amp; Status</th>
+                          <th className="py-3 px-6">Why it is test data</th>
+                          <th className="py-3 px-6 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#ece5d5]">
+                        {testUsersList.map(({ profile, reason }) => (
+                          <tr key={profile.id}>
+                            <td className="py-3.5 px-6">
+                              <span className="font-bold text-stone-900 block">{profile.name}</span>
+                              <span className="text-xs text-stone-600">{profile.email}</span>
+                            </td>
+                            <td className="py-3.5 px-6">
+                              <span className="text-stone-900 block">{profile.shop_name || '—'}</span>
+                              <span className="text-xs text-stone-600 uppercase">{profile.role} • {profile.status}</span>
+                            </td>
+                            <td className="py-3.5 px-6">
+                              <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold inline-block">
+                                {reason}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-6 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                {testDataRegistry.users.includes(profile.id) && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void handleToggleTestDataMark('users', profile.id, profile.name, true)
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-800 text-xs font-semibold cursor-pointer"
+                                  >
+                                    Unmark
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setPendingDelete({ kind: 'user', profile, testOnly: true })}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+
+                {/* Test Withdrawal Records */}
+                <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
+                  <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
+                    <h3 className="text-base font-bold text-[#083b28]">Test Withdrawal Records ({testWithdrawalsList.length})</h3>
+                  </div>
+                  {testWithdrawalsList.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-stone-600">No test withdrawal records found.</div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
+                          <th className="py-3 px-6">Withdrawal</th>
+                          <th className="py-3 px-6">Seller &amp; Amount</th>
+                          <th className="py-3 px-6">Why it is test data</th>
+                          <th className="py-3 px-6 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#ece5d5]">
+                        {testWithdrawalsList.map(({ withdrawal, reason }) => (
+                          <tr key={withdrawal.id}>
+                            <td className="py-3.5 px-6">
+                              <span className="font-bold font-mono text-stone-900 block">{shortWithdrawalCode(withdrawal.id)}</span>
+                              <span className="text-xs text-stone-600">{withdrawal.status} • {new Date(withdrawal.created_at).toLocaleDateString()}</span>
+                            </td>
+                            <td className="py-3.5 px-6">
+                              <span className="font-semibold text-stone-900 block">{resolveSellerName(withdrawal.user_id) || 'Seller'}</span>
+                              <span className="text-xs font-mono text-stone-600">
+                                ৳{withdrawal.amount} ({withdrawal.method} — {withdrawal.number})
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-6">
+                              <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold inline-block">
+                                {reason}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-6 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                {testDataRegistry.withdrawals.includes(withdrawal.id) && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void handleToggleTestDataMark(
+                                        'withdrawals',
+                                        withdrawal.id,
+                                        shortWithdrawalCode(withdrawal.id),
+                                        true
+                                      )
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-800 text-xs font-semibold cursor-pointer"
+                                  >
+                                    Unmark
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setPendingDelete({ kind: 'withdrawal', withdrawal, testOnly: true })}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+
+                {/* Test Products */}
+                <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
+                  <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
+                    <h3 className="text-base font-bold text-[#083b28]">Test Products ({testProductsList.length})</h3>
+                  </div>
+                  {testProductsList.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-stone-600">No test products found.</div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
+                          <th className="py-3 px-6">Product</th>
+                          <th className="py-3 px-6">Category &amp; Prices</th>
+                          <th className="py-3 px-6">Why it is test data</th>
+                          <th className="py-3 px-6 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#ece5d5]">
+                        {testProductsList.map(({ product, reason }) => (
+                          <tr key={product.id}>
+                            <td className="py-3.5 px-6">
+                              <span className="font-bold text-[#083b28] block">{product.title}</span>
+                              <span className="text-xs text-stone-600">{product.status}</span>
+                            </td>
+                            <td className="py-3.5 px-6">
+                              <span className="text-stone-900 block">{product.category}</span>
+                              <span className="text-xs font-mono text-stone-600">
+                                Reseller ৳{product.price} • MRP ৳{product.mrp}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-6">
+                              <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold inline-block">
+                                {reason}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-6 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                {testDataRegistry.products.includes(product.id) && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void handleToggleTestDataMark('products', product.id, product.title, true)
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-800 text-xs font-semibold cursor-pointer"
+                                  >
+                                    Unmark
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setPendingDelete({ kind: 'product', product, testOnly: true })}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
             )}
 
             {/* ADMIN: SITE CONTENT */}
@@ -2932,22 +3950,109 @@ export default function App() {
                       className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">Categories (comma separated)</label>
-                    <input
-                      type="text"
-                      value={siteContent.categories.join(', ')}
-                      onChange={(e) =>
-                        setSiteContent({
-                          ...siteContent,
-                          categories: e.target.value
-                            .split(',')
-                            .map((s) => s.trim())
-                            .filter(Boolean)
-                        })
-                      }
-                      className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
-                    />
+                  <div className="space-y-3">
+                    <label className="block text-xs font-semibold text-stone-700">
+                      Catalogs / Categories ({siteContent.categories.length})
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <input
+                        type="text"
+                        value={newCatalogName}
+                        onChange={(e) => setNewCatalogName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleAddCatalog();
+                          }
+                        }}
+                        placeholder="নতুন ক্যাটালগের নাম লিখুন (যেমন: কাস্টম গিফট বক্স)"
+                        className="flex-1 px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm text-stone-900 placeholder:text-stone-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy || !newCatalogName.trim()}
+                        onClick={() => void handleAddCatalog()}
+                        className="px-4 py-2.5 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" /> Add Catalog
+                      </button>
+                    </div>
+                    <div className="space-y-2.5">
+                      {siteContent.categories.map((cat, idx) => {
+                        const isEditing = editingCatalogIndex === idx;
+                        return (
+                          <div
+                            key={`${cat}-${idx}`}
+                            className="px-3.5 py-2.5 rounded-xl bg-[#faf7f0] border border-[#dfd7c5] flex flex-wrap items-center justify-between gap-2.5"
+                          >
+                            {isEditing ? (
+                              <div className="flex-1 flex flex-wrap items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={editingCatalogValue}
+                                  onChange={(e) => setEditingCatalogValue(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      void handleSaveEditedCatalog(idx);
+                                    } else if (e.key === 'Escape') {
+                                      setEditingCatalogIndex(null);
+                                      setEditingCatalogValue('');
+                                    }
+                                  }}
+                                  className="flex-1 min-w-[160px] px-3 py-1.5 bg-white border border-[#0d5c3f] rounded-lg text-sm text-stone-900"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleSaveEditedCatalog(idx)}
+                                  className="px-3 py-1.5 rounded-lg bg-[#0d5c3f] text-white text-xs font-semibold cursor-pointer"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingCatalogIndex(null);
+                                    setEditingCatalogValue('');
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-white border border-[#dfd7c5] text-stone-700 text-xs font-semibold cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <span className="text-sm font-semibold text-[#083b28] whitespace-pre-wrap">
+                                  {cat}
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setEditingCatalogIndex(idx);
+                                      setEditingCatalogValue(cat);
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-white border border-[#dfd7c5] hover:bg-[#f4efe4] text-stone-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" /> Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy || siteContent.categories.length <= 1}
+                                    onClick={() => void handleRemoveCatalog(idx)}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div>
@@ -3163,7 +4268,6 @@ export default function App() {
       {selectedProduct && (
         <ProductDetailsModal
           product={selectedProduct}
-          sellerName={resolveSellerName(selectedProduct.seller_id)}
           isAdmin={isAdmin}
           canOrder={isApprovedSeller}
           onClose={() => setSelectedProduct(null)}
@@ -3188,13 +4292,17 @@ export default function App() {
         />
       )}
 
-      {inspectedOrder && (
+      {inspectedOrder && (() => {
+        const liveInspectedOrder = orders.find((o) => o.id === inspectedOrder.id) || inspectedOrder;
+        return (
         <OrderInspectionModal
-          order={inspectedOrder}
+          order={liveInspectedOrder}
           products={products}
-          sellerName={resolveOrderSellerName(inspectedOrder)}
+          sellerName={resolveOrderSellerName(liveInspectedOrder)}
           onClose={() => setInspectedOrder(null)}
-          onSyncTracking={handleSyncOrderTracking} onBookCourier={handleBookCourier} isAdmin={isAdmin}
+          onSyncTracking={handleSyncOrderTracking}
+          onBookCourier={handleBookCourier}
+          isAdmin={isAdmin}
           onMessageOrder={(ord) => {
             setInspectedOrder(null);
             setChatOrderId(ord.id);
@@ -3208,7 +4316,8 @@ export default function App() {
             }
           }}
         />
-      )}
+        );
+      })()}
 
       {addProductModalOpen && isAdmin && (
         <ProductEditorModal
@@ -3288,14 +4397,15 @@ export default function App() {
             if (!product) return;
             setBusy(true);
             try {
-              await createOrderWithItemInDb(client, {
+              const chosenCourier = (payload.courier || '').trim() || 'Steadfast';
+              const created = await createOrderWithItemInDb(client, {
                 buyer_id: payload.sellerId || currentUser.id,
                 product,
                 qty: payload.qty,
                 sellingPrice: payload.sellingPrice,
                 deliveryCharge: payload.deliveryCharge,
                 advancePaid: payload.advancePaid,
-                courier: payload.courier,
+                courier: chosenCourier,
                 trackingId: payload.trackingId,
                 customerName: payload.customerName,
                 customerPhone: payload.customerPhone,
@@ -3303,9 +4413,31 @@ export default function App() {
                 giftNote: payload.giftNote,
                 profitOwnerId: payload.sellerId || product.seller_id || null
               });
-              await refreshAllData();
+              let bookingResult: { booked: boolean; updatedOrder: Order; message: string } | null = null;
+              if (!(created.tracking_id || '').trim()) {
+                bookingResult = await bookOrderWithCourier(created, {
+                  silent: true,
+                  productNote: [product.title, payload.giftNote].filter(Boolean).join(' — ')
+                });
+              }
+              const finalOrder = bookingResult?.updatedOrder || created;
+              setOrders((prev) => {
+                const exists = prev.some((o) => o.id === finalOrder.id);
+                return exists
+                  ? prev.map((o) => (o.id === finalOrder.id ? finalOrder : o))
+                  : [finalOrder, ...prev];
+              });
               setCreateOrderModalOpen(false);
-              showToast('Order created in Supabase!');
+              if (bookingResult?.booked) {
+                showToast(
+                  `Order ${shortOrderCode(created.id)} created & booked with ${finalOrder.courier} (${finalOrder.tracking_id})!`
+                );
+              } else if (bookingResult && !bookingResult.booked) {
+                showToast(`Order ${shortOrderCode(created.id)} saved (Not booked yet — ${bookingResult.message})`);
+              } else {
+                showToast(`Order ${shortOrderCode(created.id)} created in Supabase!`);
+              }
+              void refreshAllData();
             } catch (err: any) {
               showToast(`Create order failed: ${err?.message || 'Error'}`);
             } finally {
@@ -3417,6 +4549,133 @@ export default function App() {
               showToast('Withdrawal updated in Supabase!');
             } catch (err: any) {
               showToast(`Update failed: ${err?.message || 'Error'}`);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      )}
+
+      {pendingDelete && isAdmin && (
+        <ConfirmDeleteModal
+          title={
+            pendingDelete.kind === 'all-test-data'
+              ? 'Permanently Delete All Test Data'
+              : pendingDelete.kind === 'user'
+              ? 'Permanently Delete User'
+              : pendingDelete.kind === 'withdrawal'
+              ? 'Permanently Delete Withdrawal Record'
+              : pendingDelete.kind === 'order'
+              ? 'Permanently Delete Order'
+              : 'Permanently Delete Product'
+          }
+          itemLabel={
+            pendingDelete.kind === 'all-test-data'
+              ? `${testOrdersList.length} test order(s), ${testUsersList.length} test user(s), ${testWithdrawalsList.length} test withdrawal(s), ${testProductsList.length} test product(s) (${totalTestDataCount} total)`
+              : pendingDelete.kind === 'user'
+              ? `${pendingDelete.profile.name} (${pendingDelete.profile.email})`
+              : pendingDelete.kind === 'withdrawal'
+              ? `${shortWithdrawalCode(pendingDelete.withdrawal.id)} — ${resolveSellerName(pendingDelete.withdrawal.user_id) || 'Seller'} • ৳${pendingDelete.withdrawal.amount} (${pendingDelete.withdrawal.method} ${pendingDelete.withdrawal.number}, ${pendingDelete.withdrawal.status})`
+              : pendingDelete.kind === 'order'
+              ? `${shortOrderCode(pendingDelete.order.id)} — ${pendingDelete.order.customerName} (৳${computeOrderTotal(pendingDelete.order)})`
+              : `${pendingDelete.product.title} (${pendingDelete.product.category})`
+          }
+          description={
+            pendingDelete.kind === 'all-test-data'
+              ? 'This will permanently remove ONLY the flagged/marked test records listed above from Supabase (including wallet, withdrawal, message, and order rows belonging to deleted test users). Real orders, real users, real withdrawals, real products, couriers, and site settings will NOT be touched.'
+              : pendingDelete.kind === 'user'
+              ? 'This will permanently delete this user profile from Supabase and clean up their wallet, withdrawal history, messages, and user orders. Any catalog products assigned to this user will be unassigned safely.'
+              : pendingDelete.kind === 'withdrawal'
+              ? 'This will permanently remove this withdrawal history record from Supabase. It will not come back after reloading.'
+              : pendingDelete.kind === 'order'
+              ? 'This will permanently delete this order and its order items from Supabase and reconcile any pending/available seller profit.'
+              : 'This will permanently delete this product from Supabase so it no longer appears in the catalog.'
+          }
+          busy={busy}
+          onCancel={() => setPendingDelete(null)}
+          onConfirm={async () => {
+            const client = getSupabaseClient();
+            if (!client) return;
+            setBusy(true);
+            try {
+              if (pendingDelete.kind === 'all-test-data') {
+                const res = await deleteAllTestDataInDb(client, {
+                  orders,
+                  profiles,
+                  withdrawals,
+                  products,
+                  registry: testDataRegistry,
+                  currentAdminId: currentUser.id
+                });
+                setTestDataRegistry(res.nextRegistry);
+                showToast(
+                  `Deleted test data: ${res.deletedOrders} order(s), ${res.deletedUsers} user(s), ${res.deletedWithdrawals} withdrawal(s), ${res.deletedProducts} product(s).`
+                );
+              } else if (pendingDelete.kind === 'user') {
+                if (
+                  pendingDelete.testOnly &&
+                  (pendingDelete.profile.id === currentUser.id ||
+                    !getUserTestReason(pendingDelete.profile, testDataRegistry))
+                ) {
+                  throw new Error('Safety block: this user is not flagged as test data.');
+                }
+                await deleteUserInDb(client, pendingDelete.profile.id);
+                const nextReg = await pruneDeletedTestIdsInDb(client, testDataRegistry, {
+                  users: [pendingDelete.profile.id]
+                });
+                setTestDataRegistry(nextReg);
+                if (editProfileModal?.id === pendingDelete.profile.id) setEditProfileModal(null);
+                if (adjustWalletProfile?.id === pendingDelete.profile.id) setAdjustWalletProfile(null);
+                showToast(`User "${pendingDelete.profile.name}" permanently deleted.`);
+              } else if (pendingDelete.kind === 'withdrawal') {
+                if (
+                  pendingDelete.testOnly &&
+                  !getWithdrawalTestReason(pendingDelete.withdrawal, testDataRegistry, profiles)
+                ) {
+                  throw new Error('Safety block: this withdrawal is not flagged as test data.');
+                }
+                await deleteWithdrawalInDb(client, pendingDelete.withdrawal.id);
+                const nextReg = await pruneDeletedTestIdsInDb(client, testDataRegistry, {
+                  withdrawals: [pendingDelete.withdrawal.id]
+                });
+                setTestDataRegistry(nextReg);
+                if (editWithdrawalModal?.id === pendingDelete.withdrawal.id) setEditWithdrawalModal(null);
+                showToast(`Withdrawal ${shortWithdrawalCode(pendingDelete.withdrawal.id)} permanently deleted.`);
+              } else if (pendingDelete.kind === 'order') {
+                if (
+                  pendingDelete.testOnly &&
+                  !getOrderTestReason(pendingDelete.order, testDataRegistry, profiles)
+                ) {
+                  throw new Error('Safety block: this order is not flagged as test data.');
+                }
+                await deleteOrderInDb(client, pendingDelete.order, products, profiles);
+                const nextReg = await pruneDeletedTestIdsInDb(client, testDataRegistry, {
+                  orders: [pendingDelete.order.id]
+                });
+                setTestDataRegistry(nextReg);
+                if (inspectedOrder?.id === pendingDelete.order.id) setInspectedOrder(null);
+                if (editOrderModal?.id === pendingDelete.order.id) setEditOrderModal(null);
+                showToast(`Order ${shortOrderCode(pendingDelete.order.id)} permanently deleted.`);
+              } else if (pendingDelete.kind === 'product') {
+                if (
+                  pendingDelete.testOnly &&
+                  !getProductTestReason(pendingDelete.product, testDataRegistry)
+                ) {
+                  throw new Error('Safety block: this product is not flagged as test data.');
+                }
+                await deleteProductInDb(client, pendingDelete.product.id);
+                const nextReg = await pruneDeletedTestIdsInDb(client, testDataRegistry, {
+                  products: [pendingDelete.product.id]
+                });
+                setTestDataRegistry(nextReg);
+                if (selectedProduct?.id === pendingDelete.product.id) setSelectedProduct(null);
+                if (editProductModal?.id === pendingDelete.product.id) setEditProductModal(null);
+                showToast(`Product "${pendingDelete.product.title}" permanently deleted.`);
+              }
+              setPendingDelete(null);
+              await refreshAllData();
+            } catch (err: any) {
+              showToast(`Delete failed: ${err?.message || 'Error'}`);
             } finally {
               setBusy(false);
             }

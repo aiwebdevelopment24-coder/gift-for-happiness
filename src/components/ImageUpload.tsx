@@ -166,12 +166,12 @@ export function ProductPhotoFields({
             </div>
 
             {hasValidUploadPreview && (
-              <div className="relative w-full h-32 rounded-xl overflow-hidden border border-[#e5d39b]/80 bg-white">
+              <div className="relative rounded-xl overflow-hidden border border-[#e5d39b]/80 bg-white">
                 <img
                   src={trimmedUpload}
                   alt="Uploaded product preview"
                   onError={() => setUploadPreviewBroken(true)}
-                  className="w-full h-full object-cover"
+                  className="block max-w-full h-auto mx-auto"
                 />
                 {cloudinaryConfigured && !uploading && (
                   <button
@@ -272,12 +272,12 @@ export function ProductPhotoFields({
             </div>
 
             {hasValidDrivePreview && (
-              <div className="relative w-full h-32 rounded-xl overflow-hidden border border-[#e5d39b]/80 bg-white">
+              <div className="relative rounded-xl overflow-hidden border border-[#e5d39b]/80 bg-white">
                 <img
                   src={driveThumbUrl || ''}
                   alt="Google Drive photo preview"
                   onError={() => setDrivePreviewBroken(true)}
-                  className="w-full h-full object-cover"
+                  className="block max-w-full h-auto mx-auto"
                 />
                 {isSafeUrl(trimmedDrive) && (
                   <a

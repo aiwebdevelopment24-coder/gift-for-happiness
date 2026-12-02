@@ -11,7 +11,7 @@ export default async function handler(req: any, res: any) {
   }
   const body =
     typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
-  const courierName = String(body.courierName || '');
+  const courierName = String(body.courierName || 'Steadfast');
   const apiKey = String(body.apiKey || '');
   const secretKey = String(body.secretKey || '');
   const invoice = String(body.invoice || '').trim();
@@ -80,11 +80,13 @@ export default async function handler(req: any, res: any) {
           (data as any)?.message ||
           'Steadfast did not return a consignment — booking failed',
       });
+    const trackingIdStr = String(trackingCode);
     return res.json({
       success: true,
-      consignmentId: String(trackingCode),
-      trackingCode: String(trackingCode),
-      message: `Consignment created with Steadfast: ${trackingCode}`,
+      consignmentId: trackingIdStr,
+      trackingCode: trackingIdStr,
+      trackingUrl: `https://steadfast.com.bd/t/${encodeURIComponent(trackingIdStr)}`,
+      message: `Consignment created with Steadfast: ${trackingIdStr}`,
     });
   } catch (e) {
     return res.json({

@@ -8,7 +8,8 @@ import {
   Package,
   CheckCircle2,
   Clock,
-  AlertCircle
+  AlertCircle,
+  ExternalLink
 } from 'lucide-react';
 import {
   ORDER_STATUSES,
@@ -24,11 +25,15 @@ import {
 import {
   computeOrderProfit,
   computeOrderTotal,
+  convertDriveLinkToImageUrl,
   getOrderStatusBadgeClass,
+  isGoogleDriveUrl,
+  serializeProductImages,
   shortOrderCode,
   shortWithdrawalCode
 } from '../lib/db';
-import { ImageUpload } from './ImageUpload'; import { generateBengaliCaptions } from '../lib/captions';
+import { ProductPhotoFields } from './ImageUpload';
+import { generateBengaliCaptions } from '../lib/captions';
 
 const TIMELINE_STAGES: OrderStatus[] = [
   'Order Received',
@@ -75,13 +80,107 @@ export function ProductDetailsModal({
           </button>
         </div>
 
-        {product.image_url && (
-          <img
-            src={product.image_url}
-            alt={product.title}
-            className="w-full h-64 object-cover rounded-2xl border border-[#e6dfd0] bg-[#faf7f0]"
-          />
-        )}
+        {(() => {
+          const uploadedUrl = (
+            product.uploaded_image_url ||
+            (product.image_url && !isGoogleDriveUrl(product.image_url) ? product.image_url : '')
+          ).trim();
+          const driveLink = (
+            product.drive_link ||
+            (product.image_url && isGoogleDriveUrl(product.image_url) ? product.image_url : '')
+          ).trim();
+          const driveImageUrl = (
+            product.drive_image_url ||
+            (driveLink ? convertDriveLinkToImageUrl(driveLink) || '' : '')
+          ).trim();
+          const hasBoth = Boolean(uploadedUrl && (driveImageUrl || driveLink));
+
+          if (!uploadedUrl && !driveImageUrl && !driveLink) return null;
+
+          if (hasBoth) {
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-2xl border border-[#e6dfd0] bg-[#faf7f0] overflow-hidden flex flex-col">
+                  <img
+                    src={uploadedUrl}
+                    alt={`${product.title} — Uploaded Photo`}
+                    className="w-full h-52 object-cover bg-[#faf7f0]"
+                  />
+                  <div className="px-3.5 py-2 flex items-center justify-between gap-2 border-t border-[#e6dfd0] text-xs">
+                    <span className="font-semibold text-stone-700">Uploaded Photo</span>
+                    <a
+                      href={uploadedUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-[#0d5c3f] hover:text-[#083b28] inline-flex items-center gap-1"
+                    >
+                      Open <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-[#e6dfd0] bg-[#faf7f0] overflow-hidden flex flex-col">
+                  {driveImageUrl ? (
+                    <img
+                      src={driveImageUrl}
+                      alt={`${product.title} — Google Drive Photo`}
+                      className="w-full h-52 object-cover bg-[#faf7f0]"
+                    />
+                  ) : (
+                    <div className="w-full h-52 flex items-center justify-center text-xs text-stone-600 px-4 text-center">
+                      Google Drive link attached
+                    </div>
+                  )}
+                  <div className="px-3.5 py-2 flex items-center justify-between gap-2 border-t border-[#e6dfd0] text-xs">
+                    <span className="font-semibold text-stone-700">Google Drive Photo</span>
+                    <a
+                      href={driveLink || driveImageUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-[#0d5c3f] hover:text-[#083b28] inline-flex items-center gap-1"
+                    >
+                      Open in Drive <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
+              </div>
+            );
+          }
+
+          if (uploadedUrl) {
+            return (
+              <img
+                src={uploadedUrl}
+                alt={product.title}
+                className="w-full h-64 object-cover rounded-2xl border border-[#e6dfd0] bg-[#faf7f0]"
+              />
+            );
+          }
+
+          return (
+            <div className="rounded-2xl border border-[#e6dfd0] bg-[#faf7f0] overflow-hidden">
+              {driveImageUrl && (
+                <img
+                  src={driveImageUrl}
+                  alt={product.title}
+                  className="w-full h-64 object-cover bg-[#faf7f0]"
+                />
+              )}
+              {driveLink && (
+                <div className="px-4 py-2.5 flex items-center justify-between gap-2 border-t border-[#e6dfd0] text-xs">
+                  <span className="font-semibold text-stone-700">Google Drive Photo</span>
+                  <a
+                    href={driveLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-[#0d5c3f] hover:text-[#083b28] inline-flex items-center gap-1"
+                  >
+                    Open in Google Drive <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         <div className="grid grid-cols-3 gap-3 text-center">
           <div className="p-3 bg-[#faf7f0] rounded-2xl border border-[#e6dfd0]">
@@ -310,6 +409,8 @@ export function ProductEditorModal({
     description: string;
     caption: string;
     image_url: string;
+    uploaded_image_url: string;
+    drive_link: string;
   }) => Promise<void>;
 }) {
   const [title, setTitle] = useState(initial?.title || '');
@@ -320,12 +421,27 @@ export function ProductEditorModal({
   const [sellerId, setSellerId] = useState(initial?.seller_id || '');
   const [description, setDescription] = useState(initial?.description || '');
   const [caption, setCaption] = useState(initial?.caption || '');
-  const [imageUrl, setImageUrl] = useState(initial?.image_url || '');
+  const [uploadedImageUrl, setUploadedImageUrl] = useState(
+    initial?.uploaded_image_url !== undefined
+      ? initial.uploaded_image_url
+      : initial?.image_url && !isGoogleDriveUrl(initial.image_url)
+      ? initial.image_url
+      : ''
+  );
+  const [driveLink, setDriveLink] = useState(
+    initial?.drive_link !== undefined
+      ? initial.drive_link
+      : initial?.image_url && isGoogleDriveUrl(initial.image_url)
+      ? initial.image_url
+      : ''
+  );
 
   const profitPreview = Math.max(0, (Number(mrp) || 0) - (Number(price) || 0));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanUploaded = uploadedImageUrl.trim();
+    const cleanDrive = driveLink.trim();
     await onSave({
       id: initial?.id,
       title: title.trim(),
@@ -337,13 +453,15 @@ export function ProductEditorModal({
       seller_id: sellerId || null,
       description,
       caption,
-      image_url: imageUrl.trim()
+      image_url: serializeProductImages(cleanUploaded, cleanDrive),
+      uploaded_image_url: cleanUploaded,
+      drive_link: cleanDrive
     });
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-[#e6dfd0] space-y-5 max-h-[90vh] overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-[#e6dfd0] space-y-5 max-h-[90vh] overflow-y-auto">
         <div className="flex justify-between items-center">
           <h3 className="text-xl font-bold text-[#083b28]">
             {mode === 'add' ? 'Add New Product' : 'Edit Product'}
@@ -438,14 +556,15 @@ export function ProductEditorModal({
               </select>
             </div>
           
-          <ImageUpload
+          <ProductPhotoFields
             label="Product Photo"
-            value={imageUrl}
-            onChange={setImageUrl}
+            uploadedUrl={uploadedImageUrl}
+            onUploadedUrlChange={setUploadedImageUrl}
+            driveLink={driveLink}
+            onDriveLinkChange={setDriveLink}
             cloudName={cloudinaryCloudName}
             uploadPreset={cloudinaryUploadPreset}
             disabled={busy}
-            previewHeightClass="h-44"
           />
 
           <div>

@@ -11,6 +11,7 @@ import {
   Clock,
   Copy,
   Edit3,
+  ExternalLink,
   Eye,
   EyeOff,
   LogOut,
@@ -49,8 +50,10 @@ import {
   fetchProfileById,
   fetchSitePublicConfig,
   generateUuid,
+  getOrderProductNames,
   getOrderProfitOwnerId,
   getOrderStatusBadgeClass,
+  getOrderTrackingInfo,
   isOrderAssignedToSeller,
   isSafeUrl,
   rejectWithdrawalInDb,
@@ -1368,10 +1371,18 @@ export default function App() {
                           className="bg-white rounded-3xl border border-[#e6dfd0] overflow-hidden shadow-sm hover:shadow-md transition-all flex flex-col"
                         >
                           <div className="h-48 bg-[#f4efe4] relative overflow-hidden">
-                            {product.image_url ? (
+                            {product.image_url || product.drive_image_url ? (
                               <img
-                                src={product.image_url}
+                                src={product.image_url || product.drive_image_url}
                                 alt={product.title}
+                                onError={(e) => {
+                                  if (
+                                    product.drive_image_url &&
+                                    e.currentTarget.src !== product.drive_image_url
+                                  ) {
+                                    e.currentTarget.src = product.drive_image_url;
+                                  }
+                                }}
                                 className="w-full h-full object-cover"
                               />
                             ) : (
@@ -1382,6 +1393,33 @@ export default function App() {
                             <span className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-white/95 border border-[#e6dfd0] text-[10px] font-bold text-[#083b28] shadow-xs">
                               {product.status}
                             </span>
+                            {product.drive_link && (
+                              <a
+                                href={product.drive_link}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-white/95 hover:bg-white border border-[#e6dfd0] text-[10px] font-bold text-[#0d5c3f] inline-flex items-center gap-1 shadow-xs"
+                              >
+                                Drive Photo <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                            {product.uploaded_image_url && product.drive_image_url && (
+                              <a
+                                href={product.drive_link || product.drive_image_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Open Google Drive Photo"
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute bottom-2.5 right-2.5 w-11 h-11 rounded-xl overflow-hidden border-2 border-white shadow-md bg-white"
+                              >
+                                <img
+                                  src={product.drive_image_url}
+                                  alt={`${product.title} — Drive`}
+                                  className="w-full h-full object-cover"
+                                />
+                              </a>
+                            )}
                           </div>
                           <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                             <div className="space-y-1.5">
@@ -1652,45 +1690,87 @@ export default function App() {
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-stone-700 text-[11px] uppercase tracking-wider font-bold">
-                          <th className="py-3 px-6">Order &amp; Courier</th>
-                          <th className="py-3 px-6">Customer</th>
-                          <th className="py-3 px-6">Total / COD &amp; Profit</th>
-                          <th className="py-3 px-6">Status</th>
-                          <th className="py-3 px-6 text-right">Actions</th>
+                          <th className="py-3 px-4">Order &amp; Courier</th>
+                          <th className="py-3 px-4">Product</th>
+                          <th className="py-3 px-4">Consignment &amp; Tracking</th>
+                          <th className="py-3 px-4">Customer</th>
+                          <th className="py-3 px-4">Total / COD &amp; Profit</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#ece5d5] text-sm">
                         {mySellerOrders.map((order) => {
                           const total = computeOrderTotal(order);
                           const profit = computeOrderProfit(order, products);
+                          const productNames = getOrderProductNames(order, products);
+                          const { consignmentId, trackingUrl } = getOrderTrackingInfo(order);
                           return (
                             <tr
                               key={order.id}
                               onClick={() => setInspectedOrder(order)}
                               className="hover:bg-[#faf7f0]/70 cursor-pointer"
                             >
-                              <td className="py-4 px-6">
+                              <td className="py-4 px-4 align-top">
                                 <span className="font-bold font-mono text-stone-900 block">{shortOrderCode(order.id)}</span>
-                                <span className="text-xs text-[#0d5c3f] font-semibold">
-                                  {order.courier} {order.tracking_id ? `(${order.tracking_id})` : ''}
+                                <span className="text-xs text-[#0d5c3f] font-semibold block">
+                                  {order.courier}
                                 </span>
                               </td>
-                              <td className="py-4 px-6">
+                              <td className="py-4 px-4 align-top max-w-[220px]">
+                                {productNames.length > 0 ? (
+                                  <div className="space-y-0.5">
+                                    {productNames.map((name, idx) => (
+                                      <span key={idx} className="font-semibold text-stone-900 text-xs block leading-snug">
+                                        {name}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="text-xs text-stone-500">—</span>
+                                )}
+                              </td>
+                              <td className="py-4 px-4 align-top" onClick={(e) => e.stopPropagation()}>
+                                {!consignmentId && !trackingUrl ? (
+                                  <span className="text-xs text-stone-500 italic">Not booked yet</span>
+                                ) : (
+                                  <div className="space-y-1 text-xs">
+                                    <div className="font-mono text-stone-900 font-semibold break-all">
+                                      <span className="text-stone-500 font-sans font-medium">ID: </span>
+                                      {consignmentId || '—'}
+                                    </div>
+                                    {trackingUrl ? (
+                                      <a
+                                        href={trackingUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 font-semibold text-[#0d5c3f] hover:text-[#083b28] underline underline-offset-2 break-all"
+                                      >
+                                        <span>{trackingUrl.replace(/^https?:\/\//, '')}</span>
+                                        <ExternalLink className="w-3 h-3 shrink-0" />
+                                      </a>
+                                    ) : (
+                                      <span className="text-stone-500 block">No tracking link</span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-4 px-4 align-top">
                                 <span className="font-semibold text-stone-900 block">{order.customerName}</span>
                                 <span className="text-xs text-stone-600 font-mono">{order.customerPhone || '—'}</span>
                               </td>
-                              <td className="py-4 px-6 font-mono tabular-nums text-xs">
+                              <td className="py-4 px-4 align-top font-mono tabular-nums text-xs">
                                 <span className="font-bold text-stone-900 block">
                                   Total: ৳{total} | COD: ৳{total}
                                 </span>
                                 <span className="font-bold text-[#0d5c3f] block">Profit: ৳{profit}</span>
                               </td>
-                              <td className="py-4 px-6">
-                                <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${getOrderStatusBadgeClass(order.status)}`}>
+                              <td className="py-4 px-4 align-top">
+                                <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold inline-block ${getOrderStatusBadgeClass(order.status)}`}>
                                   {order.status}
                                 </span>
                               </td>
-                              <td className="py-4 px-6 text-right" onClick={(e) => e.stopPropagation()}>
+                              <td className="py-4 px-4 align-top text-right" onClick={(e) => e.stopPropagation()}>
                                 <button
                                   type="button"
                                   onClick={() => handleSyncOrderTracking(order)}
@@ -1988,9 +2068,21 @@ export default function App() {
                       const profit = Math.max(0, Number(product.mrp) - Number(product.price));
                       return (
                         <div key={product.id} className="bg-white rounded-3xl border border-[#e6dfd0] overflow-hidden shadow-sm flex flex-col">
-                          <div className="h-44 bg-[#f4efe4] relative">
-                            {product.image_url ? (
-                              <img src={product.image_url} alt={product.title} className="w-full h-full object-cover" />
+                          <div className="h-44 bg-[#f4efe4] relative overflow-hidden">
+                            {product.image_url || product.drive_image_url ? (
+                              <img
+                                src={product.image_url || product.drive_image_url}
+                                alt={product.title}
+                                onError={(e) => {
+                                  if (
+                                    product.drive_image_url &&
+                                    e.currentTarget.src !== product.drive_image_url
+                                  ) {
+                                    e.currentTarget.src = product.drive_image_url;
+                                  }
+                                }}
+                                className="w-full h-full object-cover"
+                              />
                             ) : (
                               <div className="w-full h-full flex items-center justify-center text-stone-600 text-xs font-semibold islamic-pattern-light">
                                 No Image
@@ -1999,6 +2091,33 @@ export default function App() {
                             <span className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-white/95 border border-[#e6dfd0] text-[10px] font-bold text-[#083b28] shadow-xs">
                               {product.status}
                             </span>
+                            {product.drive_link && (
+                              <a
+                                href={product.drive_link}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-white/95 hover:bg-white border border-[#e6dfd0] text-[10px] font-bold text-[#0d5c3f] inline-flex items-center gap-1 shadow-xs"
+                              >
+                                Drive Photo <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                            {product.uploaded_image_url && product.drive_image_url && (
+                              <a
+                                href={product.drive_link || product.drive_image_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Open Google Drive Photo"
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute bottom-2.5 right-2.5 w-11 h-11 rounded-xl overflow-hidden border-2 border-white shadow-md bg-white"
+                              >
+                                <img
+                                  src={product.drive_image_url}
+                                  alt={`${product.title} — Drive`}
+                                  className="w-full h-full object-cover"
+                                />
+                              </a>
+                            )}
                           </div>
                           <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                             <div className="space-y-1">
@@ -2365,42 +2484,85 @@ export default function App() {
                     <table className="w-full text-left border-collapse text-sm">
                       <thead>
                         <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
-                          <th className="py-3 px-6">Order &amp; Seller</th>
-                          <th className="py-3 px-6">Customer</th>
-                          <th className="py-3 px-6">Total / COD &amp; Profit</th>
-                          <th className="py-3 px-6">Status</th>
-                          <th className="py-3 px-6 text-right">Actions</th>
+                          <th className="py-3 px-4">Order &amp; Seller</th>
+                          <th className="py-3 px-4">Product</th>
+                          <th className="py-3 px-4">Consignment &amp; Tracking</th>
+                          <th className="py-3 px-4">Customer</th>
+                          <th className="py-3 px-4">Total / COD &amp; Profit</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#ece5d5]">
                         {orders.map((order) => {
                           const total = computeOrderTotal(order);
                           const profit = computeOrderProfit(order, products);
+                          const productNames = getOrderProductNames(order, products);
+                          const { consignmentId, trackingUrl } = getOrderTrackingInfo(order);
                           return (
                             <tr key={order.id} className="hover:bg-[#faf7f0]/60">
-                              <td className="py-4 px-6 cursor-pointer" onClick={() => setInspectedOrder(order)}>
+                              <td className="py-4 px-4 align-top cursor-pointer" onClick={() => setInspectedOrder(order)}>
                                 <span className="font-bold font-mono text-stone-900 block">{shortOrderCode(order.id)}</span>
                                 <span className="text-xs text-[#0d5c3f] font-semibold block">
-                                  {order.courier} ({order.tracking_id || '—'})
+                                  {order.courier}
                                 </span>
                                 <span className="text-[11px] text-stone-600">Seller: {resolveOrderSellerName(order)}</span>
                               </td>
-                              <td className="py-4 px-6">
+                              <td className="py-4 px-4 align-top cursor-pointer max-w-[220px]" onClick={() => setInspectedOrder(order)}>
+                                {productNames.length > 0 ? (
+                                  <div className="space-y-0.5">
+                                    {productNames.map((name, idx) => (
+                                      <span key={idx} className="font-semibold text-stone-900 text-xs block leading-snug">
+                                        {name}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="text-xs text-stone-500">—</span>
+                                )}
+                              </td>
+                              <td className="py-4 px-4 align-top">
+                                {!consignmentId && !trackingUrl ? (
+                                  <span className="text-xs text-stone-500 italic">Not booked yet</span>
+                                ) : (
+                                  <div className="space-y-1 text-xs">
+                                    <div className="font-mono text-stone-900 font-semibold break-all">
+                                      <span className="text-stone-500 font-sans font-medium">ID: </span>
+                                      {consignmentId || '—'}
+                                    </div>
+                                    {trackingUrl ? (
+                                      <a
+                                        href={trackingUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="inline-flex items-center gap-1 font-semibold text-[#0d5c3f] hover:text-[#083b28] underline underline-offset-2 break-all"
+                                      >
+                                        <span>{trackingUrl.replace(/^https?:\/\//, '')}</span>
+                                        <ExternalLink className="w-3 h-3 shrink-0" />
+                                      </a>
+                                    ) : (
+                                      <span className="text-stone-500 block">No tracking link</span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-4 px-4 align-top">
                                 <span className="font-semibold text-stone-900 block">{order.customerName}</span>
                                 <span className="text-xs text-stone-600 font-mono">{order.customerPhone || '—'}</span>
                               </td>
-                              <td className="py-4 px-6 font-mono tabular-nums text-xs">
+                              <td className="py-4 px-4 align-top font-mono tabular-nums text-xs">
                                 <span className="font-bold text-stone-900 block">
                                   Total: ৳{total} | COD: ৳{total}
                                 </span>
                                 <span className="font-bold text-[#0d5c3f] block">Profit: ৳{profit}</span>
                               </td>
-                              <td className="py-4 px-6">
-                                <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${getOrderStatusBadgeClass(order.status)}`}>
+                              <td className="py-4 px-4 align-top">
+                                <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold inline-block ${getOrderStatusBadgeClass(order.status)}`}>
                                   {order.status}
                                 </span>
                               </td>
-                              <td className="py-4 px-6 text-right">
+                              <td className="py-4 px-4 align-top text-right">
                                 <div className="inline-flex items-center gap-1.5">
                                   <button
                                     type="button"

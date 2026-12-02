@@ -43,6 +43,93 @@ export function isSafeUrl(url: string): boolean {
   }
 }
 
+export function isGoogleDriveUrl(url: string): boolean {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.hostname === 'drive.google.com' || parsed.hostname.endsWith('.drive.google.com');
+  } catch {
+    return false;
+  }
+}
+
+export function convertDriveLinkToImageUrl(link: string): string | null {
+  const trimmed = (link || '').trim();
+  if (!trimmed || !isGoogleDriveUrl(trimmed)) return null;
+  const byPath = trimmed.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (byPath) return `https://drive.google.com/thumbnail?id=${byPath[1]}&sz=w1000`;
+  const byQuery = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  if (byQuery) return `https://drive.google.com/thumbnail?id=${byQuery[1]}&sz=w1000`;
+  return null;
+}
+
+export function parseProductImages(raw: string | null | undefined): {
+  uploadedUrl: string;
+  driveLink: string;
+  driveImageUrl: string;
+  primaryUrl: string;
+} {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    return { uploadedUrl: '', driveLink: '', driveImageUrl: '', primaryUrl: '' };
+  }
+
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') {
+        const rawUploaded = typeof parsed.uploaded === 'string' ? parsed.uploaded.trim() : '';
+        const rawDrive = typeof parsed.drive === 'string' ? parsed.drive.trim() : '';
+        const uploadedUrl = rawUploaded && isSafeUrl(rawUploaded) ? rawUploaded : '';
+        const driveLink = rawDrive && isSafeUrl(rawDrive) ? rawDrive : '';
+        const driveImageUrl = driveLink
+          ? convertDriveLinkToImageUrl(driveLink) || (isGoogleDriveUrl(driveLink) ? '' : driveLink)
+          : '';
+        const primaryUrl = uploadedUrl || driveImageUrl;
+        return { uploadedUrl, driveLink, driveImageUrl, primaryUrl };
+      }
+    } catch {
+      // Fall through to plain URL handling
+    }
+  }
+
+  if (!isSafeUrl(trimmed)) {
+    return { uploadedUrl: '', driveLink: '', driveImageUrl: '', primaryUrl: '' };
+  }
+
+  if (isGoogleDriveUrl(trimmed)) {
+    const driveImageUrl = convertDriveLinkToImageUrl(trimmed) || '';
+    return {
+      uploadedUrl: '',
+      driveLink: trimmed,
+      driveImageUrl,
+      primaryUrl: driveImageUrl
+    };
+  }
+
+  return {
+    uploadedUrl: trimmed,
+    driveLink: '',
+    driveImageUrl: '',
+    primaryUrl: trimmed
+  };
+}
+
+export function serializeProductImages(uploadedUrl: string, driveLink: string): string {
+  const rawUploaded = (uploadedUrl || '').trim();
+  const rawDrive = (driveLink || '').trim();
+  const cleanUploaded = rawUploaded && isSafeUrl(rawUploaded) ? rawUploaded : '';
+  const cleanDrive = rawDrive && isSafeUrl(rawDrive) ? rawDrive : '';
+
+  if (cleanUploaded && cleanDrive) {
+    return JSON.stringify({ uploaded: cleanUploaded, drive: cleanDrive });
+  }
+  if (cleanUploaded) return cleanUploaded;
+  if (cleanDrive) return cleanDrive;
+  return '';
+}
+
 export function formatOrderAddress(
   customerName: string,
   customerPhone: string,
@@ -196,6 +283,64 @@ export function shortWithdrawalCode(id: string): string {
   return `WDR-${id.replace(/-/g, '').slice(0, 6).toUpperCase()}`;
 }
 
+export function getOrderProductNames(order: Order, products: Product[]): string[] {
+  if (!order.items || order.items.length === 0) return [];
+  return order.items.map((item) => {
+    const prod = products.find((p) => p.id === item.product_id);
+    const title = prod?.title || 'Product';
+    const qty = Math.max(1, Number(item.qty) || 1);
+    return qty > 1 ? `${title} × ${qty}` : title;
+  });
+}
+
+export function getOrderTrackingInfo(order: Order): {
+  consignmentId: string;
+  trackingUrl: string | null;
+} {
+  const rawTrackingId = String(order.tracking_id || '').trim();
+  const rawConsignmentId = String(order.consignmentId || '').trim();
+  const rawStoredUrl = String(order.trackingUrl || '').trim();
+
+  const trackingIdIsUrl = /^https?:\/\//i.test(rawTrackingId);
+
+  let trackingUrl: string | null = null;
+  if (rawStoredUrl && isSafeUrl(rawStoredUrl)) {
+    trackingUrl = rawStoredUrl;
+  } else if (trackingIdIsUrl && isSafeUrl(rawTrackingId)) {
+    trackingUrl = rawTrackingId;
+  }
+
+  let consignmentId = rawConsignmentId;
+  if (!consignmentId) {
+    if (rawTrackingId && !trackingIdIsUrl) {
+      consignmentId = rawTrackingId;
+    } else if (trackingIdIsUrl) {
+      try {
+        const parsed = new URL(rawTrackingId);
+        const segments = parsed.pathname.split('/').filter(Boolean);
+        if (segments.length > 0) {
+          consignmentId = decodeURIComponent(segments[segments.length - 1]);
+        }
+      } catch {
+        // leave empty if URL cannot be parsed
+      }
+    }
+  }
+
+  if (!trackingUrl && consignmentId) {
+    const courierLower = String(order.courier || '').toLowerCase();
+    if (courierLower.includes('steadfast') || !courierLower) {
+      trackingUrl = `https://steadfast.com.bd/t/${encodeURIComponent(consignmentId)}`;
+    } else if (courierLower.includes('pathao')) {
+      trackingUrl = `https://merchant.pathao.com/tracking?consignment_id=${encodeURIComponent(consignmentId)}`;
+    } else if (courierLower.includes('redx')) {
+      trackingUrl = `https://redx.com.bd/track-global-parcel/?trackingId=${encodeURIComponent(consignmentId)}`;
+    }
+  }
+
+  return { consignmentId, trackingUrl };
+}
+
 function normalizeProfile(row: any): Profile {
   const email = String(row.email || '').trim();
   const isAdmin = email.toLowerCase() === ADMIN_EMAIL.toLowerCase() || row.role === 'admin';
@@ -226,6 +371,7 @@ function normalizeProduct(row: any): Product {
   const price = Number(row.price) || 0;
   const mrp = Number(row.mrp) || 0;
   const profit = row.profit !== null && row.profit !== undefined ? Number(row.profit) : Math.max(0, mrp - price);
+  const parsedImages = parseProductImages(row.image_url);
   return {
     id: String(row.id),
     seller_id: row.seller_id ? String(row.seller_id) : null,
@@ -237,7 +383,10 @@ function normalizeProduct(row: any): Product {
     profit: Math.max(0, profit),
     description: String(row.description || ''),
     caption: String(row.caption || ''),
-    image_url: isSafeUrl(row.image_url) ? String(row.image_url || '') : '',
+    image_url: parsedImages.primaryUrl,
+    uploaded_image_url: parsedImages.uploadedUrl,
+    drive_link: parsedImages.driveLink,
+    drive_image_url: parsedImages.driveImageUrl,
     status: String(row.status || 'In Stock'),
     created_at: String(row.created_at || new Date().toISOString())
   };
@@ -251,6 +400,10 @@ function normalizeOrder(row: any, allItems: OrderItem[]): Order {
   const delivery_charge = Number(row.delivery_charge) || 0;
   const total = Math.max(0, subtotal + delivery_charge - advancePaid);
 
+  const rawConsignment = String(row.consignment_id || row.consignmentId || '').trim();
+  const rawTrackingUrl = String(row.tracking_url || row.tracking_link || row.trackingUrl || '').trim();
+  const safeTrackingUrl = rawTrackingUrl && isSafeUrl(rawTrackingUrl) ? rawTrackingUrl : '';
+
   return {
     id: String(row.id),
     buyer_id: row.buyer_id ? String(row.buyer_id) : null,
@@ -259,6 +412,8 @@ function normalizeOrder(row: any, allItems: OrderItem[]): Order {
     delivery_charge,
     courier: String(row.courier || 'Steadfast'),
     tracking_id: String(row.tracking_id || ''),
+    consignmentId: rawConsignment || undefined,
+    trackingUrl: safeTrackingUrl || undefined,
     status: (row.status || 'Order Received') as OrderStatus,
     payment_method: String(row.payment_method || 'COD'),
     address: String(row.address || ''),
@@ -592,12 +747,20 @@ export async function createProductInDb(
     description: string;
     caption: string;
     image_url: string;
+    uploaded_image_url?: string;
+    drive_link?: string;
     status: string;
   }
 ): Promise<Product> {
   const price = Math.max(0, Number(input.price) || 0);
   const mrp = Math.max(0, Number(input.mrp) || 0);
   const profit = Math.max(0, mrp - price);
+  const storedImageValue =
+    input.uploaded_image_url !== undefined || input.drive_link !== undefined
+      ? serializeProductImages(input.uploaded_image_url || '', input.drive_link || '')
+      : isSafeUrl(input.image_url)
+      ? input.image_url.trim()
+      : '';
   const row = {
     id: generateUuid(),
     seller_id: input.seller_id || null,
@@ -609,7 +772,7 @@ export async function createProductInDb(
     profit,
     description: input.description || '',
     caption: input.caption || '',
-    image_url: isSafeUrl(input.image_url) ? input.image_url.trim() : '',
+    image_url: storedImageValue,
     status: input.status || 'In Stock',
     created_at: new Date().toISOString()
   };
@@ -623,6 +786,12 @@ export async function updateProductInDb(client: SupabaseClient, product: Product
   const price = Math.max(0, Number(product.price) || 0);
   const mrp = Math.max(0, Number(product.mrp) || 0);
   const profit = Math.max(0, mrp - price);
+  const storedImageValue =
+    product.uploaded_image_url !== undefined || product.drive_link !== undefined
+      ? serializeProductImages(product.uploaded_image_url || '', product.drive_link || '')
+      : isSafeUrl(product.image_url)
+      ? product.image_url.trim()
+      : '';
   const { error } = await client
     .from('products')
     .update({
@@ -635,7 +804,7 @@ export async function updateProductInDb(client: SupabaseClient, product: Product
       profit,
       description: product.description,
       caption: product.caption,
-      image_url: isSafeUrl(product.image_url) ? product.image_url.trim() : '',
+      image_url: storedImageValue,
       status: product.status
     })
     .eq('id', product.id);

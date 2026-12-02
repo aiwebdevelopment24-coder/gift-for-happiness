@@ -54,6 +54,9 @@ export interface Product {
   description: string;
   caption: string;
   image_url: string;
+  uploaded_image_url?: string;
+  drive_link?: string;
+  drive_image_url?: string;
   status: string; // e.g., 'In Stock', 'Low Stock', 'Made to Order'
   created_at: string;
 }
@@ -73,7 +76,10 @@ export interface Order {
   subtotal: number;
   delivery_charge: number;
   courier: string;
-  tracking_id: string;  orderNumber?: string;  consignmentId?: string;
+  tracking_id: string;
+  orderNumber?: string;
+  consignmentId?: string;
+  trackingUrl?: string;
   status: OrderStatus;
   payment_method: string;
   address: string;

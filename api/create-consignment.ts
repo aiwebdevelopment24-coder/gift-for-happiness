@@ -104,20 +104,30 @@ export default async function handler(req: any, res: any) {
       });
     }
 
+    const cleanNumericCid = rawNumericConsignmentId.replace(/^#/, '');
+    const formattedConsignmentId = cleanNumericCid
+      ? `#${cleanNumericCid}`
+      : confirmedId;
+    const storedTrackingId =
+      cleanNumericCid && rawTrackingCode
+        ? `#${cleanNumericCid}|${rawTrackingCode}`
+        : confirmedId;
+
     const trackingUrl = rawTrackingCode
       ? `https://steadfast.com.bd/t/${encodeURIComponent(rawTrackingCode)}`
       : `https://steadfast.com.bd/t/${encodeURIComponent(confirmedId)}`;
 
     return res.json({
       success: true,
-      consignmentId: confirmedId,
+      consignmentId: formattedConsignmentId,
       trackingCode: rawTrackingCode || confirmedId,
-      steadfastConsignmentId: rawNumericConsignmentId || undefined,
+      storedTrackingId,
+      steadfastConsignmentId: cleanNumericCid || undefined,
       steadfastStatus: steadfastStatus || 'in_review',
       trackingUrl,
       message: steadfastStatus
-        ? `Booked in Steadfast: ${confirmedId} (${steadfastStatus})`
-        : `Booked in Steadfast: ${confirmedId}`,
+        ? `Booked in Steadfast: ${formattedConsignmentId} (${steadfastStatus})`
+        : `Booked in Steadfast: ${formattedConsignmentId}`,
     });
   } catch (e) {
     return res.json({

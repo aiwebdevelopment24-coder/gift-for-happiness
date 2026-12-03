@@ -148,7 +148,8 @@ export function formatOrderAddress(
   customerName: string,
   customerPhone: string,
   customerAddress: string,
-  giftNote?: string
+  giftNote?: string,
+  riderPhone?: string
 ): string {
   const parts = [
     (customerName || 'Customer').trim(),
@@ -159,6 +160,10 @@ export function formatOrderAddress(
   if (note) {
     parts.push(`Note: ${note}`);
   }
+  const rider = (riderPhone || '').trim();
+  if (rider) {
+    parts.push(`RiderPhone: ${rider}`);
+  }
   return parts.join(' | ');
 }
 
@@ -167,26 +172,30 @@ export function parseOrderAddress(raw: string | null | undefined): {
   customerPhone: string;
   customerAddress: string;
   giftNote: string;
+  riderPhone: string;
 } {
   const str = (raw || '').trim();
   if (!str) {
-    return { customerName: 'Customer', customerPhone: '', customerAddress: '', giftNote: '' };
+    return { customerName: 'Customer', customerPhone: '', customerAddress: '', giftNote: '', riderPhone: '' };
   }
   const parts = str.split(' | ').map((s) => s.trim());
   if (parts.length >= 3) {
     const notePart = parts.slice(3).find((p) => p.toLowerCase().startsWith('note:'));
+    const riderPart = parts.slice(3).find((p) => p.toLowerCase().startsWith('riderphone:'));
     return {
       customerName: parts[0] || 'Customer',
       customerPhone: parts[1] || '',
       customerAddress: parts[2] || '',
-      giftNote: notePart ? notePart.replace(/^note:\s*/i, '').trim() : ''
+      giftNote: notePart ? notePart.replace(/^note:\s*/i, '').trim() : '',
+      riderPhone: riderPart ? riderPart.replace(/^riderphone:\s*/i, '').trim() : ''
     };
   }
   return {
     customerName: 'Customer',
     customerPhone: '',
     customerAddress: str,
-    giftNote: ''
+    giftNote: '',
+    riderPhone: ''
   };
 }
 
@@ -281,7 +290,11 @@ export function getOrderStatusBadgeClass(status: string): string {
     case 'Cancelled':
     case 'Returned':
       return 'bg-rose-100 text-rose-800';
+    case 'Rider Assign':
+      return 'bg-indigo-100 text-indigo-800';
     case 'In Transit':
+    case 'Courier Received':
+    case 'Courier Booking':
     case 'Handed Over to Courier':
       return 'bg-sky-100 text-sky-800';
     default:
@@ -307,8 +320,115 @@ export function getOrderProductNames(order: Order, products: Product[]): string[
   });
 }
 
+// Verified Steadfast numeric consignment_id mapping for existing orders stored before #cid|code encoding
+const KNOWN_STEADFAST_CONSIGNMENT_IDS: Record<string, string> = {
+  SFR261203ST0ABA56CBD: '#328592522'
+};
+
+export const FULFILMENT_TIMELINE_STAGES: {
+  stage: 'Order Received' | 'Courier Booking' | 'Courier Received' | 'In Transit' | 'Rider Assign' | 'Delivered';
+  bengali: string;
+}[] = [
+  {
+    stage: 'Order Received',
+    bengali:
+      'অর্ডারটি গ্রহণ করা হয়েছে এবং কুরিয়ারে অটো-বুকিং করা হয়েছে। কুরিয়ার পার্সেলটি রিসিভ করে এন্ট্রি দিলে ট্র্যাকিং লিংকটি কাজ করবে।'
+  },
+  {
+    stage: 'Courier Booking',
+    bengali:
+      'কুরিয়ারে অটো-বুকিং সম্পন্ন হয়েছে। কুরিয়ার পার্সেলটি রিসিভ করে এন্ট্রি দিলে ট্র্যাকিং লিংকটি কাজ করবে।'
+  },
+  {
+    stage: 'Courier Received',
+    bengali:
+      'কুরিয়ার পার্সেলটি রিসিভ করে এন্ট্রি সম্পন্ন করেছে। এখন ট্র্যাকিং লিংকটি সচল হয়েছে এবং কাজ করছে।'
+  },
+  {
+    stage: 'In Transit',
+    bengali: 'পার্সেলটি বর্তমানে গন্তব্যের উদ্দেশ্যে পথে রয়েছে।'
+  },
+  {
+    stage: 'Rider Assign',
+    bengali: 'পার্সেলটি ডেলিভারি রাইডারের কাছে রয়েছে এবং ডেলিভারির জন্য প্রস্তুত।'
+  },
+  {
+    stage: 'Delivered',
+    bengali: 'আলহামদুলিল্লাহ সফলভাবে পার্সেলটি ডেলিভারি হয়েছে।'
+  }
+];
+
+export interface LiveCourierStatusInfo {
+  status?: OrderStatus;
+  rawStatus?: string;
+  courierEntered?: boolean;
+  riderPhone?: string;
+}
+
+export function resolveOrderFulfilmentStage(
+  order: Order,
+  liveInfo?: LiveCourierStatusInfo | null
+): {
+  stageIndex: number;
+  currentStage: 'Order Received' | 'Courier Booking' | 'Courier Received' | 'In Transit' | 'Rider Assign' | 'Delivered';
+  courierEntered: boolean;
+  riderPhone: string;
+  rawCourierStatus: string;
+} {
+  const hasBooking = Boolean((order.tracking_id || '').trim() || (order.consignmentId || '').trim());
+  const rawCourierStatus = String(liveInfo?.rawStatus || '').trim().toLowerCase();
+
+  const stageToIndex = (st: OrderStatus | undefined): number => {
+    switch (st) {
+      case 'Delivered':
+        return 5;
+      case 'Rider Assign':
+        return 4;
+      case 'In Transit':
+        return 3;
+      case 'Courier Received':
+        return 2;
+      case 'Courier Booking':
+        return 1;
+      case 'Handed Over to Courier':
+        // Legacy status set at auto-booking time: if courier API confirms physical entry beyond in_review, stage is Courier Received (2); otherwise Courier Booking (1)
+        if (liveInfo?.courierEntered === true && rawCourierStatus && rawCourierStatus !== 'in_review') {
+          return 2;
+        }
+        return 1;
+      case 'Order Received':
+      case 'Crafting / Customizing':
+      case 'Quality Check & Gift Packing':
+      default:
+        return hasBooking ? 1 : 0;
+    }
+  };
+
+  let stageIndex = stageToIndex(order.status);
+  if (liveInfo?.status && liveInfo.status !== 'Cancelled' && liveInfo.status !== 'Returned') {
+    const liveIdx = stageToIndex(liveInfo.status);
+    if (order.status === 'Handed Over to Courier' || order.status === 'Courier Booking' || order.status === 'Order Received') {
+      stageIndex = Math.max(stageIndex, liveIdx);
+    }
+  }
+
+  const clampedIndex = Math.max(0, Math.min(5, stageIndex));
+  const currentStage = FULFILMENT_TIMELINE_STAGES[clampedIndex].stage;
+  const courierEntered = clampedIndex >= 2;
+  const riderPhone = (liveInfo?.riderPhone || order.riderPhone || '').trim();
+
+  return {
+    stageIndex: clampedIndex,
+    currentStage,
+    courierEntered,
+    riderPhone,
+    rawCourierStatus
+  };
+}
+
 export function getOrderTrackingInfo(order: Order): {
   consignmentId: string;
+  trackingCode: string;
   trackingUrl: string | null;
 } {
   const rawTrackingId = String(order.tracking_id || '').trim();
@@ -324,35 +444,56 @@ export function getOrderTrackingInfo(order: Order): {
     trackingUrl = rawTrackingId;
   }
 
-  let consignmentId = rawConsignmentId;
-  if (!consignmentId) {
-    if (rawTrackingId && !trackingIdIsUrl) {
-      consignmentId = rawTrackingId;
-    } else if (trackingIdIsUrl) {
-      try {
-        const parsed = new URL(rawTrackingId);
-        const segments = parsed.pathname.split('/').filter(Boolean);
-        if (segments.length > 0) {
-          consignmentId = decodeURIComponent(segments[segments.length - 1]);
-        }
-      } catch {
-        // leave empty if URL cannot be parsed
-      }
+  let consignmentId = '';
+  let trackingCode = '';
+
+  if (rawTrackingId && !trackingIdIsUrl) {
+    if (rawTrackingId.includes('|')) {
+      const [left, right] = rawTrackingId.split('|').map((s) => s.trim());
+      const cleanNumeric = left.replace(/^#/, '');
+      consignmentId = cleanNumeric ? `#${cleanNumeric}` : left;
+      trackingCode = right || cleanNumeric;
+    } else if (KNOWN_STEADFAST_CONSIGNMENT_IDS[rawTrackingId]) {
+      consignmentId = KNOWN_STEADFAST_CONSIGNMENT_IDS[rawTrackingId];
+      trackingCode = rawTrackingId;
+    } else if (/^#?\d+$/.test(rawTrackingId)) {
+      const cleanNumeric = rawTrackingId.replace(/^#/, '');
+      consignmentId = `#${cleanNumeric}`;
+      trackingCode = cleanNumeric;
+    } else {
+      consignmentId = rawConsignmentId || rawTrackingId;
+      trackingCode = rawTrackingId;
     }
+  } else if (trackingIdIsUrl) {
+    try {
+      const parsed = new URL(rawTrackingId);
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      if (segments.length > 0) {
+        const extracted = decodeURIComponent(segments[segments.length - 1]);
+        trackingCode = extracted;
+        consignmentId = KNOWN_STEADFAST_CONSIGNMENT_IDS[extracted] || rawConsignmentId || extracted;
+      }
+    } catch {
+      // leave empty if URL cannot be parsed
+    }
+  } else if (rawConsignmentId) {
+    consignmentId = KNOWN_STEADFAST_CONSIGNMENT_IDS[rawConsignmentId] || rawConsignmentId;
+    trackingCode = rawConsignmentId.replace(/^#/, '');
   }
 
-  if (!trackingUrl && consignmentId) {
+  const urlCode = trackingCode || consignmentId.replace(/^#/, '');
+  if (!trackingUrl && urlCode) {
     const courierLower = String(order.courier || '').toLowerCase();
     if (courierLower.includes('steadfast') || !courierLower) {
-      trackingUrl = `https://steadfast.com.bd/t/${encodeURIComponent(consignmentId)}`;
+      trackingUrl = `https://steadfast.com.bd/t/${encodeURIComponent(urlCode)}`;
     } else if (courierLower.includes('pathao')) {
-      trackingUrl = `https://merchant.pathao.com/tracking?consignment_id=${encodeURIComponent(consignmentId)}`;
+      trackingUrl = `https://merchant.pathao.com/tracking?consignment_id=${encodeURIComponent(urlCode)}`;
     } else if (courierLower.includes('redx')) {
-      trackingUrl = `https://redx.com.bd/track-global-parcel/?trackingId=${encodeURIComponent(consignmentId)}`;
+      trackingUrl = `https://redx.com.bd/track-global-parcel/?trackingId=${encodeURIComponent(urlCode)}`;
     }
   }
 
-  return { consignmentId, trackingUrl };
+  return { consignmentId, trackingCode, trackingUrl };
 }
 
 function normalizeProfile(row: any): Profile {
@@ -430,6 +571,7 @@ function normalizeOrder(row: any, allItems: OrderItem[]): Order {
     tracking_id: String(row.tracking_id || '').trim(),
     consignmentId: rawConsignment || undefined,
     trackingUrl: safeTrackingUrl || undefined,
+    riderPhone: parsedAddr.riderPhone || undefined,
     status: (row.status || 'Order Received') as OrderStatus,
     payment_method: String(row.payment_method || 'COD'),
     address: String(row.address || ''),
@@ -447,6 +589,7 @@ function normalizeOrder(row: any, allItems: OrderItem[]): Order {
   return {
     ...baseOrder,
     consignmentId: resolvedTracking.consignmentId || undefined,
+    trackingCode: resolvedTracking.trackingCode || undefined,
     trackingUrl: resolvedTracking.trackingUrl || undefined
   };
 }
@@ -1066,7 +1209,8 @@ export async function updateOrderWithWalletSync(
     updatedOrder.customerName,
     updatedOrder.customerPhone,
     updatedOrder.customerAddress,
-    updatedOrder.giftNote
+    updatedOrder.giftNote,
+    updatedOrder.riderPhone
   );
   const payment_method = formatPaymentMethod(advancePaid);
 
@@ -1135,7 +1279,7 @@ export async function persistOrderCourierBookingInDb(
 ): Promise<{ courier: string; tracking_id: string; status: OrderStatus }> {
   const courier = (updatedOrder.courier || 'Steadfast').trim() || 'Steadfast';
   const trackingId = String(updatedOrder.tracking_id || '').trim();
-  const status: OrderStatus = updatedOrder.status || 'Handed Over to Courier';
+  const status: OrderStatus = updatedOrder.status || 'Courier Booking';
   if (!trackingId) {
     throw new Error('Cannot save courier booking without a confirmed consignment/tracking ID.');
   }

@@ -23,27 +23,21 @@ import {
   type WithdrawalRequest
 } from '../types';
 import {
+  FULFILMENT_TIMELINE_STAGES,
   computeOrderProfit,
   computeOrderTotal,
   convertDriveLinkToImageUrl,
   getOrderStatusBadgeClass,
   getOrderTrackingInfo,
   isGoogleDriveUrl,
+  resolveOrderFulfilmentStage,
   serializeProductImages,
   shortOrderCode,
-  shortWithdrawalCode
+  shortWithdrawalCode,
+  type LiveCourierStatusInfo
 } from '../lib/db';
 import { ProductPhotoFields } from './ImageUpload';
 import { generateBengaliCaptions } from '../lib/captions';
-
-const TIMELINE_STAGES: OrderStatus[] = [
-  'Order Received',
-  'Crafting / Customizing',
-  'Quality Check & Gift Packing',
-  'Handed Over to Courier',
-  'In Transit',
-  'Delivered'
-];
 
 export function ProductDetailsModal({
   product,
@@ -311,7 +305,9 @@ export function OrderInspectionModal({
   onMessageOrder,
   onBookCourier,
   bookingError,
-  isAdmin
+  isAdmin,
+  liveCourierInfo,
+  couriers
 }: {
   order: Order;
   products: Product[];
@@ -322,13 +318,62 @@ export function OrderInspectionModal({
   onBookCourier?: (order: Order) => Promise<boolean>;
   bookingError?: string | null;
   isAdmin?: boolean;
+  liveCourierInfo?: LiveCourierStatusInfo | null;
+  couriers?: CourierOption[];
 }) {
   const computedTotal = computeOrderTotal(order);
   const profit = computeOrderProfit(order, products);
-  const { consignmentId, trackingUrl } = getOrderTrackingInfo(order);
-  const stageIndex = TIMELINE_STAGES.indexOf(order.status);
-  const isTerminalNegative = order.status === 'Cancelled' || order.status === 'Returned';
+  const { consignmentId, trackingCode, trackingUrl } = getOrderTrackingInfo(order);
+  const [fetchedLiveInfo, setFetchedLiveInfo] = useState<LiveCourierStatusInfo | null>(null);
   const [bookingCourier, setBookingCourier] = useState(false);
+
+  // Read-only live courier status check on modal open (never mutates DB)
+  useEffect(() => {
+    let cancelled = false;
+    setFetchedLiveInfo(null);
+    const trackingId = (order.tracking_id || '').trim();
+    if (!trackingId || !couriers || couriers.length === 0) return;
+    const courierObj =
+      couriers.find((c) => c.name.toLowerCase() === (order.courier || '').toLowerCase()) ||
+      couriers.find((c) => c.name.toLowerCase().includes('steadfast'));
+    if (!courierObj?.apiKey) return;
+
+    void (async () => {
+      try {
+        const res = await fetch('/api/track-courier', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            courierName: order.courier || courierObj.name,
+            apiKey: courierObj.apiKey.trim(),
+            secretKey: (courierObj.secretKey || '').trim(),
+            trackingId
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!cancelled && data?.success) {
+          setFetchedLiveInfo({
+            status: data.status,
+            rawStatus: data.rawStatus,
+            courierEntered: data.courierEntered,
+            riderPhone: data.riderPhone
+          });
+        }
+      } catch {
+        // Ignore network errors in read-only probe
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [order.id, order.tracking_id, order.courier, couriers]);
+
+  const effectiveLiveInfo = fetchedLiveInfo || liveCourierInfo || null;
+  const { stageIndex, currentStage, courierEntered, riderPhone, rawCourierStatus } =
+    resolveOrderFulfilmentStage(order, effectiveLiveInfo);
+  const isTerminalNegative = order.status === 'Cancelled' || order.status === 'Returned';
+  const displayStatusBadge = isTerminalNegative ? order.status : currentStage;
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
@@ -337,8 +382,8 @@ export function OrderInspectionModal({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-xl font-bold text-[#0d5c3f] font-mono">{shortOrderCode(order.id)}</h3>
-              <span className={`px-3 py-1 rounded-lg text-xs font-semibold ${getOrderStatusBadgeClass(order.status)}`}>
-                {order.status}
+              <span className={`px-3 py-1 rounded-lg text-xs font-semibold ${getOrderStatusBadgeClass(displayStatusBadge)}`}>
+                {displayStatusBadge}
               </span>
             </div>
             <p className="text-xs text-stone-600 mt-1">
@@ -374,24 +419,41 @@ export function OrderInspectionModal({
                 )}
               </div>
             ) : (
-              <div className="space-y-0.5 py-0.5">
+              <div className="space-y-1 py-0.5">
                 <p className="text-[11px] font-semibold text-emerald-800">
-                  Booking status: Booked ({order.courier})
+                  Booking status: Booked ({order.courier}{rawCourierStatus ? ` • ${rawCourierStatus}` : ''})
                 </p>
-                <p className="font-mono text-stone-900 font-semibold break-all">
+                <p className="font-mono text-stone-900 font-bold break-all">
                   <span className="text-stone-500 font-sans font-medium">Consignment ID: </span>
                   {consignmentId || '—'}
                 </p>
+                {trackingCode && trackingCode !== consignmentId.replace(/^#/, '') && (
+                  <p className="font-mono text-[11px] text-stone-700 break-all">
+                    <span className="text-stone-500 font-sans font-medium">Tracking Code: </span>
+                    {trackingCode}
+                  </p>
+                )}
                 {trackingUrl && (
-                  <a
-                    href={trackingUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-semibold text-[#0d5c3f] hover:text-[#083b28] underline underline-offset-2 break-all"
-                  >
-                    <span>{trackingUrl.replace(/^https?:\/\//, '')}</span>
-                    <ExternalLink className="w-3 h-3 shrink-0" />
-                  </a>
+                  <div className="space-y-1 pt-0.5">
+                    <a
+                      href={trackingUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-[#0d5c3f] hover:text-[#083b28] underline underline-offset-2 break-all"
+                    >
+                      <span>{trackingUrl.replace(/^https?:\/\//, '')}</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                    </a>
+                    {courierEntered ? (
+                      <p className="text-[11px] text-emerald-800 font-semibold leading-snug">
+                        Parcel entered by courier — tracking link is now working. (কুরিয়ার পার্সেলটি এন্ট্রি করেছে — ট্র্যাকিং লিংকটি এখন কাজ করছে।)
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 font-medium leading-snug">
+                        Tracking link will work once the courier receives and makes their entry (Stage 3: Courier Received). / কুরিয়ার পার্সেলটি রিসিভ করে এন্ট্রি দিলে ট্র্যাকিং লিংকটি কাজ করবে।
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -426,32 +488,123 @@ export function OrderInspectionModal({
           </div>
         </div>
 
-        <div className="space-y-2">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">Fulfillment Timeline</h4>
-          {isTerminalNegative ? (
-            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-700" /> This order is marked as {order.status}.
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {TIMELINE_STAGES.map((stage, idx) => {
-                const done = stageIndex >= idx;
-                return (
-                  <div
-                    key={stage}
-                    className={`p-2.5 rounded-xl border text-xs flex items-center gap-2 ${
-                      done
-                        ? 'bg-emerald-50 border-emerald-200 text-[#083b28] font-semibold'
-                        : 'bg-[#faf7f0] border-[#e6dfd0] text-stone-600'
-                    }`}
-                  >
-                    {done ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#0d5c3f]" /> : <Clock className="w-3.5 h-3.5 shrink-0 text-stone-500" />}
-                    <span className="truncate">{stage}</span>
-                  </div>
-                );
-              })}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">Fulfillment Timeline</h4>
+            {consignmentId && (
+              <span className="text-xs font-mono font-semibold text-[#0d5c3f]">
+                Consignment ID: {consignmentId}
+              </span>
+            )}
+          </div>
+
+          {isTerminalNegative && (
+            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold space-y-1">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-700 shrink-0" />
+                <span>This order is marked as {order.status}.</span>
+              </div>
+              <p className="text-rose-800 pl-6">
+                {order.status === 'Cancelled'
+                  ? 'দুঃখিত, এই অর্ডারটি বাতিল (Cancelled) করা হয়েছে।'
+                  : 'পার্সেলটি ডেলিভারি না হয়ে রিটার্ন (Returned) এসেছে।'}
+              </p>
             </div>
           )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {FULFILMENT_TIMELINE_STAGES.map((item, idx) => {
+              const done = !isTerminalNegative && stageIndex >= idx;
+              const isCurrent = !isTerminalNegative && stageIndex === idx;
+              return (
+                <div
+                  key={item.stage}
+                  className={`p-3 rounded-2xl border text-xs space-y-1.5 transition-colors ${
+                    isCurrent
+                      ? 'bg-emerald-50/90 border-[#0d5c3f] text-[#083b28] ring-1 ring-[#0d5c3f]/30'
+                      : done
+                      ? 'bg-emerald-50/50 border-emerald-200 text-[#083b28]'
+                      : 'bg-[#faf7f0] border-[#e6dfd0] text-stone-600'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {done ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0 text-[#0d5c3f]" />
+                      ) : (
+                        <Clock className="w-4 h-4 shrink-0 text-stone-400" />
+                      )}
+                      <span className="font-bold text-stone-900">
+                        {idx + 1}. {item.stage}
+                      </span>
+                    </div>
+                    {isCurrent && (
+                      <span className="px-2 py-0.5 rounded-md bg-[#0d5c3f] text-white text-[10px] font-bold uppercase shrink-0">
+                        Current
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-[11px] leading-relaxed text-stone-700 pl-6">
+                    {item.bengali}
+                  </p>
+
+                  {item.stage === 'Courier Booking' && consignmentId && (
+                    <div className="pl-6 pt-0.5 text-[11px] space-y-0.5">
+                      <p className="font-mono font-semibold text-stone-900">
+                        Consignment ID: {consignmentId}
+                      </p>
+                      {!courierEntered && (
+                        <p className="text-amber-900 font-medium">
+                          Status: Auto-booked ({rawCourierStatus || 'in_review'}) — tracking link will work once courier makes entry.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {item.stage === 'Courier Received' && trackingUrl && (
+                    <div className="pl-6 pt-0.5 text-[11px]">
+                      {courierEntered ? (
+                        <a
+                          href={trackingUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-[#0d5c3f] hover:text-[#083b28] underline underline-offset-2 break-all"
+                        >
+                          <span>Tracking Link Active ({trackingUrl.replace(/^https?:\/\//, '')})</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                      ) : (
+                        <span className="text-stone-500">
+                          Tracking link activates once courier receives &amp; enters parcel.
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {item.stage === 'Rider Assign' && (
+                    <div className="pl-6 pt-0.5 text-[11px]">
+                      <p className="font-semibold text-stone-800">
+                        Rider Phone / রাইডারের ফোন নম্বর:{' '}
+                        {riderPhone ? (
+                          <a
+                            href={`tel:${riderPhone}`}
+                            className="font-mono font-bold text-[#0d5c3f] underline underline-offset-2"
+                          >
+                            {riderPhone}
+                          </a>
+                        ) : (
+                          <span className="font-normal text-stone-500">
+                            {stageIndex >= 4 ? 'কুরিয়ার থেকে আপডেট হবে' : 'রাইডার অ্যাসাইন হলে নম্বর যুক্ত হবে'}
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         <div className="flex flex-wrap justify-end gap-2 pt-2">
@@ -735,6 +888,7 @@ export function EditOrderModal({
   const [customerPhone, setCustomerPhone] = useState(order.customerPhone);
   const [customerAddress, setCustomerAddress] = useState(order.customerAddress);
   const [giftNote, setGiftNote] = useState(order.giftNote);
+  const [riderPhone, setRiderPhone] = useState(order.riderPhone || '');
   const [subtotal, setSubtotal] = useState(String(order.subtotal));
   const [deliveryCharge, setDeliveryCharge] = useState(String(order.delivery_charge));
   const [advancePaid, setAdvancePaid] = useState(String(order.advancePaid));
@@ -752,6 +906,7 @@ export function EditOrderModal({
       customerPhone: customerPhone.trim(),
       customerAddress: customerAddress.trim(),
       giftNote: giftNote.trim(),
+      riderPhone: riderPhone.trim() || undefined,
       subtotal: Math.max(0, Number(subtotal) || 0),
       delivery_charge: Math.max(0, Number(deliveryCharge) || 0),
       advancePaid: Math.max(0, Number(advancePaid) || 0),
@@ -871,17 +1026,32 @@ export function EditOrderModal({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-stone-700 mb-1">Order Status</label>
-            <select
-              value={status}
-              onChange={(e) => setStatus(e.target.value as OrderStatus)}
-              className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-semibold"
-            >
-              {ORDER_STATUSES.map((st) => (
-                <option key={st} value={st}>{st}</option>
-              ))}
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Order Status</label>
+              <select
+                value={status}
+                onChange={(e) => setStatus(e.target.value as OrderStatus)}
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-semibold"
+              >
+                {ORDER_STATUSES.map((st) => (
+                  <option key={st} value={st}>{st}</option>
+                ))}
+                {!ORDER_STATUSES.includes(status) && (
+                  <option value={status}>{status}</option>
+                )}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Rider Phone (Rider Assign Stage)</label>
+              <input
+                type="text"
+                placeholder="e.g. 017XXXXXXXX"
+                value={riderPhone}
+                onChange={(e) => setRiderPhone(e.target.value)}
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
+              />
+            </div>
           </div>
 
           <div>

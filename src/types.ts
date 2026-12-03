@@ -3,20 +3,23 @@ export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 
 export type OrderStatus =
   | 'Order Received'
-  | 'Crafting / Customizing'
-  | 'Quality Check & Gift Packing'
-  | 'Handed Over to Courier'
+  | 'Courier Booking'
+  | 'Courier Received'
   | 'In Transit'
+  | 'Rider Assign'
   | 'Delivered'
   | 'Cancelled'
-  | 'Returned';
+  | 'Returned'
+  | 'Crafting / Customizing'
+  | 'Quality Check & Gift Packing'
+  | 'Handed Over to Courier';
 
 export const ORDER_STATUSES: OrderStatus[] = [
   'Order Received',
-  'Crafting / Customizing',
-  'Quality Check & Gift Packing',
-  'Handed Over to Courier',
+  'Courier Booking',
+  'Courier Received',
   'In Transit',
+  'Rider Assign',
   'Delivered',
   'Cancelled',
   'Returned'
@@ -81,7 +84,9 @@ export interface Order {
   tracking_id: string;
   orderNumber?: string;
   consignmentId?: string;
+  trackingCode?: string;
   trackingUrl?: string;
+  riderPhone?: string;
   status: OrderStatus;
   payment_method: string;
   address: string;

@@ -63,6 +63,7 @@ import {
   isSafeUrl,
   persistOrderCourierBookingInDb,
   rejectWithdrawalInDb,
+  resolveOrderFulfilmentStage,
   sendMessageInDb,
   setWalletRow,
   shortOrderCode,
@@ -71,7 +72,8 @@ import {
   updateProductInDb,
   updateProfileInDb,
   updateWithdrawalInDb,
-  upsertSiteSetting
+  upsertSiteSetting,
+  type LiveCourierStatusInfo
 } from './lib/db';
 import { splitTextWithLinks } from './lib/linkify';
 import {
@@ -967,6 +969,53 @@ export default function App() {
     }
   };
 
+  const [liveCourierMap, setLiveCourierMap] = useState<Record<string, LiveCourierStatusInfo>>({});
+
+  // Read-only live courier probe (populates liveCourierMap in memory without mutating DB)
+  const probeOrderCourierTracking = async (order: Order): Promise<LiveCourierStatusInfo | null> => {
+    const courierObj =
+      couriers.find((c) => c.name.toLowerCase() === (order.courier || '').toLowerCase()) ||
+      couriers.find((c) => c.name.toLowerCase().includes('steadfast'));
+    const spec = getCourierCredentialSpec(order.courier);
+    if (spec.mode === 'manual' || !courierObj) return null;
+    const primaryVal = (courierObj.apiKey || '').trim();
+    const secondaryVal = (courierObj.secretKey || '').trim();
+    if (!primaryVal) return null;
+    if (
+      spec.mode === 'dual' &&
+      (order.courier.toLowerCase().includes('steadfast') || order.courier.toLowerCase().includes('pathao')) &&
+      !secondaryVal
+    ) {
+      return null;
+    }
+    try {
+      const res = await fetch('/api/track-courier', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          courierName: order.courier,
+          apiKey: primaryVal,
+          secretKey: spec.mode === 'dual' ? secondaryVal : '',
+          trackingId: order.tracking_id
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.success && data?.status) {
+        const info: LiveCourierStatusInfo = {
+          status: data.status as OrderStatus,
+          rawStatus: data.rawStatus,
+          courierEntered: data.courierEntered,
+          riderPhone: data.riderPhone
+        };
+        setLiveCourierMap((prev) => ({ ...prev, [order.id]: info }));
+        return info;
+      }
+    } catch {
+      // Ignore read-only probe error
+    }
+    return null;
+  };
+
   // Sync Courier Tracking
   const handleSyncOrderTracking = async (order: Order, silent = false) => {
     const courierObj = couriers.find((c) => c.name === order.courier);
@@ -1002,7 +1051,19 @@ export default function App() {
       });
       const data = await res.json();
       if (data?.success && data?.status && ORDER_STATUSES.includes(data.status)) {
-        await handleQuickOrderStatusChange(order, data.status as OrderStatus);
+        const info: LiveCourierStatusInfo = {
+          status: data.status as OrderStatus,
+          rawStatus: data.rawStatus,
+          courierEntered: data.courierEntered,
+          riderPhone: data.riderPhone
+        };
+        setLiveCourierMap((prev) => ({ ...prev, [order.id]: info }));
+        // Preserve existing live order status in DB if legacy Handed Over to Courier is still in_review
+        const isLegacyInReview =
+          order.status === 'Handed Over to Courier' && data.rawStatus === 'in_review';
+        if (!isLegacyInReview && order.status !== data.status) {
+          await handleQuickOrderStatusChange(order, data.status as OrderStatus);
+        }
         if (!silent) showToast(data?.statusNote || `Synced ${order.courier} status: ${data.status}`);
       } else {
         if (!silent) showToast(data?.message || `No live courier update for ${order.courier}.`);
@@ -1068,10 +1129,12 @@ export default function App() {
       });
       const data = await res.json().catch(() => ({}));
       const consignmentId = String(data?.consignmentId || data?.trackingCode || '').trim();
-      if (data?.success && consignmentId) {
+      const trackingCode = String(data?.trackingCode || consignmentId).trim();
+      const storedTrackingId = String(data?.storedTrackingId || consignmentId).trim();
+      if (data?.success && storedTrackingId) {
         const trackingUrl =
           (typeof data?.trackingUrl === 'string' && data.trackingUrl.trim()) ||
-          `https://steadfast.com.bd/t/${encodeURIComponent(consignmentId)}`;
+          `https://steadfast.com.bd/t/${encodeURIComponent(trackingCode)}`;
         const client = getSupabaseClient();
         if (!client) {
           const noDbMsg = 'Steadfast returned a consignment, but Supabase is not connected.';
@@ -1082,10 +1145,11 @@ export default function App() {
         const candidateOrder: Order = {
           ...order,
           courier: targetCourierName,
-          tracking_id: consignmentId,
+          tracking_id: storedTrackingId,
           consignmentId,
+          trackingCode,
           trackingUrl,
-          status: 'Handed Over to Courier'
+          status: 'Courier Booking'
         };
         try {
           const persisted = await persistOrderCourierBookingInDb(
@@ -1095,14 +1159,27 @@ export default function App() {
             products,
             profiles
           );
+          const resolvedInfo = getOrderTrackingInfo({
+            ...candidateOrder,
+            tracking_id: persisted.tracking_id
+          });
           const updatedOrder: Order = {
             ...candidateOrder,
             courier: persisted.courier,
             tracking_id: persisted.tracking_id,
-            consignmentId: persisted.tracking_id,
-            trackingUrl: `https://steadfast.com.bd/t/${encodeURIComponent(persisted.tracking_id)}`,
+            consignmentId: resolvedInfo.consignmentId || consignmentId,
+            trackingCode: resolvedInfo.trackingCode || trackingCode,
+            trackingUrl: resolvedInfo.trackingUrl || trackingUrl,
             status: persisted.status
           };
+          setLiveCourierMap((prev) => ({
+            ...prev,
+            [order.id]: {
+              status: 'Courier Booking',
+              rawStatus: String(data?.steadfastStatus || 'in_review'),
+              courierEntered: false
+            }
+          }));
           setBookingErrors((prev) => {
             if (!prev[order.id]) return prev;
             const next = { ...prev };
@@ -1116,7 +1193,7 @@ export default function App() {
               : [updatedOrder, ...prev];
           });
           setInspectedOrder((prev) => (prev && prev.id === updatedOrder.id ? updatedOrder : prev));
-          const msg = data?.message || `Booked with Steadfast: ${persisted.tracking_id}`;
+          const msg = data?.message || `Booked with Steadfast: ${updatedOrder.consignmentId}`;
           if (!options?.silent) showToast(msg);
           return { booked: true, updatedOrder, message: msg };
         } catch (dbErr: any) {
@@ -1164,7 +1241,7 @@ export default function App() {
     withTracking.forEach((o) => {
       const c = couriers.find((x) => x.name === o.courier);
       if (!c?.apiKey) return;
-      void handleSyncOrderTracking(o, true);
+      void probeOrderCourierTracking(o);
     });
   }, [currentUser, orders, couriers]);
 
@@ -2196,6 +2273,12 @@ export default function App() {
                           const profit = computeOrderProfit(order, products);
                           const productNames = getOrderProductNames(order, products);
                           const { consignmentId, trackingUrl } = getOrderTrackingInfo(order);
+                          const { currentStage, courierEntered } = resolveOrderFulfilmentStage(
+                            order,
+                            liveCourierMap[order.id]
+                          );
+                          const isTerminal = order.status === 'Cancelled' || order.status === 'Returned';
+                          const effectiveStatusLabel = isTerminal ? order.status : currentStage;
                           return (
                             <tr
                               key={order.id}
@@ -2245,19 +2328,26 @@ export default function App() {
                                 ) : (
                                   <div className="space-y-1 text-xs">
                                     <div className="font-mono text-stone-900 font-semibold break-all">
-                                      <span className="text-stone-500 font-sans font-medium">ID: </span>
+                                      <span className="text-stone-500 font-sans font-medium">Consignment ID: </span>
                                       {consignmentId || '—'}
                                     </div>
                                     {trackingUrl ? (
-                                      <a
-                                        href={trackingUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1 font-semibold text-[#0d5c3f] hover:text-[#083b28] underline underline-offset-2 break-all"
-                                      >
-                                        <span>{trackingUrl.replace(/^https?:\/\//, '')}</span>
-                                        <ExternalLink className="w-3 h-3 shrink-0" />
-                                      </a>
+                                      <div className="space-y-0.5">
+                                        <a
+                                          href={trackingUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 font-semibold text-[#0d5c3f] hover:text-[#083b28] underline underline-offset-2 break-all"
+                                        >
+                                          <span>{trackingUrl.replace(/^https?:\/\//, '')}</span>
+                                          <ExternalLink className="w-3 h-3 shrink-0" />
+                                        </a>
+                                        <span className={`block text-[11px] ${courierEntered ? 'text-emerald-700 font-semibold' : 'text-amber-800'}`}>
+                                          {courierEntered
+                                            ? 'Courier entered — link active (ট্র্যাকিং লিংক সচল)'
+                                            : 'Link works after courier entry (কুরিয়ার এন্ট্রির পর লিংক কাজ করবে)'}
+                                        </span>
+                                      </div>
                                     ) : (
                                       <span className="text-stone-500 block">No tracking link</span>
                                     )}
@@ -2275,8 +2365,8 @@ export default function App() {
                                 <span className="font-bold text-[#0d5c3f] block">Profit: ৳{profit}</span>
                               </td>
                               <td className="py-4 px-4 align-top">
-                                <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold inline-block ${getOrderStatusBadgeClass(order.status)}`}>
-                                  {order.status}
+                                <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold inline-block ${getOrderStatusBadgeClass(effectiveStatusLabel)}`}>
+                                  {effectiveStatusLabel}
                                 </span>
                               </td>
                               <td className="py-4 px-4 align-top text-right" onClick={(e) => e.stopPropagation()}>
@@ -3177,6 +3267,12 @@ export default function App() {
                           const profit = computeOrderProfit(order, products);
                           const productNames = getOrderProductNames(order, products);
                           const { consignmentId, trackingUrl } = getOrderTrackingInfo(order);
+                          const { currentStage, courierEntered } = resolveOrderFulfilmentStage(
+                            order,
+                            liveCourierMap[order.id]
+                          );
+                          const isTerminal = order.status === 'Cancelled' || order.status === 'Returned';
+                          const effectiveStatusLabel = isTerminal ? order.status : currentStage;
                           return (
                             <tr key={order.id} className="hover:bg-[#faf7f0]/60">
                               <td className="py-4 px-4 align-top cursor-pointer" onClick={() => setInspectedOrder(order)}>
@@ -3226,20 +3322,27 @@ export default function App() {
                                 ) : (
                                   <div className="space-y-1 text-xs">
                                     <div className="font-mono text-stone-900 font-semibold break-all">
-                                      <span className="text-stone-500 font-sans font-medium">ID: </span>
+                                      <span className="text-stone-500 font-sans font-medium">Consignment ID: </span>
                                       {consignmentId || '—'}
                                     </div>
                                     {trackingUrl ? (
-                                      <a
-                                        href={trackingUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        onClick={(e) => e.stopPropagation()}
-                                        className="inline-flex items-center gap-1 font-semibold text-[#0d5c3f] hover:text-[#083b28] underline underline-offset-2 break-all"
-                                      >
-                                        <span>{trackingUrl.replace(/^https?:\/\//, '')}</span>
-                                        <ExternalLink className="w-3 h-3 shrink-0" />
-                                      </a>
+                                      <div className="space-y-0.5">
+                                        <a
+                                          href={trackingUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          onClick={(e) => e.stopPropagation()}
+                                          className="inline-flex items-center gap-1 font-semibold text-[#0d5c3f] hover:text-[#083b28] underline underline-offset-2 break-all"
+                                        >
+                                          <span>{trackingUrl.replace(/^https?:\/\//, '')}</span>
+                                          <ExternalLink className="w-3 h-3 shrink-0" />
+                                        </a>
+                                        <span className={`block text-[11px] ${courierEntered ? 'text-emerald-700 font-semibold' : 'text-amber-800'}`}>
+                                          {courierEntered
+                                            ? 'Courier entered — link active (ট্র্যাকিং লিংক সচল)'
+                                            : 'Link works after courier entry (কুরিয়ার এন্ট্রির পর লিংক কাজ করবে)'}
+                                        </span>
+                                      </div>
                                     ) : (
                                       <span className="text-stone-500 block">No tracking link</span>
                                     )}
@@ -3257,8 +3360,8 @@ export default function App() {
                                 <span className="font-bold text-[#0d5c3f] block">Profit: ৳{profit}</span>
                               </td>
                               <td className="py-4 px-4 align-top">
-                                <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold inline-block ${getOrderStatusBadgeClass(order.status)}`}>
-                                  {order.status}
+                                <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold inline-block ${getOrderStatusBadgeClass(effectiveStatusLabel)}`}>
+                                  {effectiveStatusLabel}
                                 </span>
                               </td>
                               <td className="py-4 px-4 align-top text-right">
@@ -4392,6 +4495,8 @@ export default function App() {
           onBookCourier={handleBookCourier}
           bookingError={bookingErrors[inspectedOrder.id] || null}
           isAdmin={isAdmin}
+          liveCourierInfo={liveCourierMap[liveInspectedOrder.id] || null}
+          couriers={couriers}
           onMessageOrder={(ord) => {
             setInspectedOrder(null);
             setChatOrderId(ord.id);

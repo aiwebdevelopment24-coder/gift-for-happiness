@@ -5,28 +5,76 @@
 
 type OrderStatus =
   | 'Order Received'
-  | 'Processing'
-  | 'Handed Over to Courier'
+  | 'Courier Booking'
+  | 'Courier Received'
   | 'In Transit'
+  | 'Rider Assign'
   | 'Delivered'
   | 'Cancelled'
   | 'Returned';
 
-function mapCourierStatus(raw: string): OrderStatus | null {
-  const s = (raw || '').toLowerCase();
-  if (!s) return null;
-  if (s.includes('deliver')) return 'Delivered';
-  if (s.includes('return')) return 'Returned';
-  if (s.includes('cancel')) return 'Cancelled';
+function mapCourierStatus(raw: string): {
+  status: OrderStatus;
+  courierEntered: boolean;
+} | null {
+  const s = (raw || '').trim().toLowerCase();
+  if (!s || s === 'unknown') return null;
+  if (s === 'in_review' || s === 'in review' || s === 'booked') {
+    return { status: 'Courier Booking', courierEntered: false };
+  }
+  if (s.includes('deliver')) {
+    return { status: 'Delivered', courierEntered: true };
+  }
+  if (s.includes('return')) {
+    return { status: 'Returned', courierEntered: true };
+  }
+  if (s.includes('cancel')) {
+    return { status: 'Cancelled', courierEntered: true };
+  }
+  if (
+    s.includes('assign') ||
+    s.includes('rider') ||
+    s.includes('out_for_delivery') ||
+    s.includes('out for delivery') ||
+    s.includes('delivery_man')
+  ) {
+    return { status: 'Rider Assign', courierEntered: true };
+  }
   if (
     s.includes('transit') ||
     s.includes('picked') ||
     s.includes('hub') ||
     s.includes('transferred') ||
-    s.includes('out for delivery')
-  )
-    return 'In Transit';
-  return 'Handed Over to Courier';
+    s.includes('on_the_way') ||
+    s.includes('sorting')
+  ) {
+    return { status: 'In Transit', courierEntered: true };
+  }
+  if (s === 'pending' || s === 'hold' || s.includes('received') || s.includes('entry')) {
+    return { status: 'Courier Received', courierEntered: true };
+  }
+  return { status: 'Courier Received', courierEntered: true };
+}
+
+function parseTrackingIdentifier(rawTrackingId: string): {
+  consignmentCid: string;
+  trackingCode: string;
+} {
+  const trimmed = (rawTrackingId || '').trim();
+  if (!trimmed) return { consignmentCid: '', trackingCode: '' };
+  if (trimmed.includes('|')) {
+    const [left, right] = trimmed.split('|').map((s) => s.trim());
+    const cleanLeft = left.replace(/^#/, '');
+    return {
+      consignmentCid: /^\d+$/.test(cleanLeft) ? cleanLeft : '',
+      trackingCode: right || cleanLeft
+    };
+  }
+  const withoutHash = trimmed.replace(/^#/, '');
+  if (/^\d+$/.test(withoutHash)) {
+    return { consignmentCid: withoutHash, trackingCode: '' };
+  }
+  return { consignmentCid: '', trackingCode: withoutHash };
 }
 
 async function fetchJson(url: string, init: any, timeoutMs = 20000) {
@@ -65,28 +113,30 @@ export default async function handler(req: any, res: any) {
           success: false,
           message: 'No Steadfast API keys saved — update status manually',
         });
-      const sf = await fetchJson(
-        `https://portal.packzy.com/api/v1/status_by_trackingcode/${encodeURIComponent(trackingId)}`,
-        {
-          method: 'GET',
-          headers: {
-            'Api-Key': apiKey,
-            'Secret-Key': secretKey,
-            'Content-Type': 'application/json',
-          },
+      const parsedId = parseTrackingIdentifier(trackingId);
+      const endpoint = parsedId.trackingCode
+        ? `https://portal.packzy.com/api/v1/status_by_trackingcode/${encodeURIComponent(parsedId.trackingCode)}`
+        : `https://portal.packzy.com/api/v1/status_by_cid/${encodeURIComponent(parsedId.consignmentCid)}`;
+      const sf = await fetchJson(endpoint, {
+        method: 'GET',
+        headers: {
+          'Api-Key': apiKey,
+          'Secret-Key': secretKey,
+          'Content-Type': 'application/json',
         },
-      );
+      });
       if (sf.status === 401 || sf.status === 403)
         return res.json({
           success: false,
           message: 'Steadfast rejected the API keys — check the saved keys',
         });
-      const list = Array.isArray((sf.data as any)?.delivery_status)
-        ? (sf.data as any).delivery_status
+      const sfPayload: any = sf.data || {};
+      const list = Array.isArray(sfPayload?.delivery_status)
+        ? sfPayload.delivery_status
         : [];
       const last = list.length
         ? list[list.length - 1]
-        : (sf.data as any)?.delivery_status;
+        : sfPayload?.delivery_status;
       const raw = String(
         typeof last === 'string'
           ? last
@@ -94,6 +144,13 @@ export default async function handler(req: any, res: any) {
       )
         .trim()
         .toLowerCase();
+      const riderPhone = String(
+        sfPayload?.rider_phone ||
+          sfPayload?.delivery_man_phone ||
+          sfPayload?.rider?.phone ||
+          (typeof last === 'object' && last ? last.rider_phone || last.phone || '' : '') ||
+          ''
+      ).trim();
       const mapped = !raw || raw === 'unknown' ? null : mapCourierStatus(raw);
       if (!mapped)
         return res.json({
@@ -102,7 +159,10 @@ export default async function handler(req: any, res: any) {
         });
       return res.json({
         success: true,
-        status: mapped,
+        status: mapped.status,
+        rawStatus: raw,
+        courierEntered: mapped.courierEntered,
+        riderPhone: riderPhone || undefined,
         statusNote: `Steadfast synced (${raw})`,
       });
     }
@@ -147,7 +207,9 @@ export default async function handler(req: any, res: any) {
         });
       return res.json({
         success: true,
-        status: mapped,
+        status: mapped.status,
+        rawStatus: raw,
+        courierEntered: mapped.courierEntered,
         statusNote: `Pathao synced (${raw})`,
       });
     }
@@ -185,7 +247,9 @@ export default async function handler(req: any, res: any) {
         });
       return res.json({
         success: true,
-        status: mapped,
+        status: mapped.status,
+        rawStatus: raw,
+        courierEntered: mapped.courierEntered,
         statusNote: `RedX synced (${raw})`,
       });
     }

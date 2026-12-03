@@ -112,6 +112,7 @@ export interface TestDataRegistry {
   users: string[];
   withdrawals: string[];
   products: string[];
+  reasons?: Record<string, string>;
 }
 
 export interface MessageRow {

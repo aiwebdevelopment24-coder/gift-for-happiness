@@ -88,11 +88,13 @@ export default async function handler(req: any, res: any) {
         ? list[list.length - 1]
         : (sf.data as any)?.delivery_status;
       const raw = String(
-        (last && (last.status || last.delivery_status)) ||
-          (sf.data as any)?.status ||
-          '',
-      );
-      const mapped = mapCourierStatus(raw);
+        typeof last === 'string'
+          ? last
+          : (last && (last.status || last.delivery_status)) || '',
+      )
+        .trim()
+        .toLowerCase();
+      const mapped = !raw || raw === 'unknown' ? null : mapCourierStatus(raw);
       if (!mapped)
         return res.json({
           success: false,

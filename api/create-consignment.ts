@@ -60,33 +60,64 @@ export default async function handler(req: any, res: any) {
     } finally {
       clearTimeout(timer);
     }
-    const data = await r.json().catch(() => ({}));
+    const data: any = await r.json().catch(() => ({}));
     if (r.status === 401 || r.status === 403)
       return res.json({
         success: false,
         message: 'Steadfast rejected the API keys — check the saved keys',
       });
-    const consignment = (data as any)?.consignment || {};
-    const trackingCode =
-      consignment.tracking_code ||
-      consignment.consignment_id ||
-      (data as any)?.tracking_code ||
-      (data as any)?.consignment_id ||
-      '';
-    if (!trackingCode)
+
+    // Extract any Steadfast validation errors (e.g., invalid phone, duplicate invoice)
+    const errorDetails = (() => {
+      if (data?.errors && typeof data.errors === 'object') {
+        const msgs = Object.values(data.errors)
+          .flat()
+          .map((v: any) => String(v || '').trim())
+          .filter(Boolean);
+        if (msgs.length > 0) return msgs.join('; ');
+      }
+      return String(data?.message || '').trim();
+    })();
+
+    const responseStatusNum = Number(data?.status);
+    const hasExplicitErrorStatus =
+      !r.ok || (Number.isFinite(responseStatusNum) && responseStatusNum !== 200);
+
+    const consignment = data?.consignment && typeof data.consignment === 'object' ? data.consignment : null;
+    const rawTrackingCode = String(
+      consignment?.tracking_code || data?.tracking_code || ''
+    ).trim();
+    const rawNumericConsignmentId = String(
+      consignment?.consignment_id ?? data?.consignment_id ?? ''
+    ).trim();
+    const confirmedId = rawTrackingCode || rawNumericConsignmentId;
+    const steadfastStatus = String(
+      consignment?.status || data?.delivery_status || ''
+    ).trim();
+
+    if (hasExplicitErrorStatus || !confirmedId) {
       return res.json({
         success: false,
         message:
-          (data as any)?.message ||
-          'Steadfast did not return a consignment — booking failed',
+          errorDetails ||
+          `Steadfast did not confirm the consignment (HTTP ${r.status}) — booking failed`,
       });
-    const trackingIdStr = String(trackingCode);
+    }
+
+    const trackingUrl = rawTrackingCode
+      ? `https://steadfast.com.bd/t/${encodeURIComponent(rawTrackingCode)}`
+      : `https://steadfast.com.bd/t/${encodeURIComponent(confirmedId)}`;
+
     return res.json({
       success: true,
-      consignmentId: trackingIdStr,
-      trackingCode: trackingIdStr,
-      trackingUrl: `https://steadfast.com.bd/t/${encodeURIComponent(trackingIdStr)}`,
-      message: `Consignment created with Steadfast: ${trackingIdStr}`,
+      consignmentId: confirmedId,
+      trackingCode: rawTrackingCode || confirmedId,
+      steadfastConsignmentId: rawNumericConsignmentId || undefined,
+      steadfastStatus: steadfastStatus || 'in_review',
+      trackingUrl,
+      message: steadfastStatus
+        ? `Booked in Steadfast: ${confirmedId} (${steadfastStatus})`
+        : `Booked in Steadfast: ${confirmedId}`,
     });
   } catch (e) {
     return res.json({

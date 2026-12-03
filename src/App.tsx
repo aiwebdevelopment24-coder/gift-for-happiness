@@ -60,6 +60,7 @@ import {
   getOrderTrackingInfo,
   isOrderAssignedToSeller,
   isSafeUrl,
+  persistOrderCourierBookingInDb,
   rejectWithdrawalInDb,
   sendMessageInDb,
   setWalletRow,
@@ -73,11 +74,16 @@ import {
 } from './lib/db';
 import { splitTextWithLinks } from './lib/linkify';
 import {
+  analyzeTestDataDeletionImpact,
   getOrderTestReason,
   getProductTestReason,
   getUserTestReason,
   getWithdrawalTestReason,
   isAdminProfile,
+  isExplicitTestOrder,
+  isExplicitTestProduct,
+  isExplicitTestUser,
+  isExplicitTestWithdrawal,
   markRecordAsTestDataInDb,
   pruneDeletedTestIdsInDb,
   unmarkRecordAsTestDataInDb,
@@ -269,6 +275,7 @@ export default function App() {
   const [checkingSteadfastBalance, setCheckingSteadfastBalance] = useState(false);
   const [steadfastBalances, setSteadfastBalances] = useState<Record<string, string>>({});
   const [bookingOrderId, setBookingOrderId] = useState<string | null>(null);
+  const [bookingErrors, setBookingErrors] = useState<Record<string, string>>({});
 
   // Admin: Catalogs / Categories one-by-one manager
   const [newCatalogName, setNewCatalogName] = useState('');
@@ -615,6 +622,19 @@ export default function App() {
     testWithdrawalsList.length +
     testProductsList.length;
 
+  const testDataImpact = useMemo(
+    () =>
+      analyzeTestDataDeletionImpact({
+        orders,
+        profiles,
+        withdrawals,
+        products,
+        registry: testDataRegistry,
+        currentAdminId: currentUser?.id
+      }),
+    [orders, profiles, withdrawals, products, testDataRegistry, currentUser?.id]
+  );
+
   const handleToggleTestDataMark = async (
     kind: TestDataKind,
     id: string,
@@ -877,7 +897,7 @@ export default function App() {
       } else {
         showToast(`Order ${shortOrderCode(created.id)} saved (Not booked yet — ${booking.message})`);
       }
-      void refreshAllData();
+      await refreshAllData();
     } catch (err: any) {
       showToast(`Failed to create order: ${err?.message || 'Error'}`);
     } finally {
@@ -1051,7 +1071,14 @@ export default function App() {
         const trackingUrl =
           (typeof data?.trackingUrl === 'string' && data.trackingUrl.trim()) ||
           `https://steadfast.com.bd/t/${encodeURIComponent(consignmentId)}`;
-        const updatedOrder: Order = {
+        const client = getSupabaseClient();
+        if (!client) {
+          const noDbMsg = 'Steadfast returned a consignment, but Supabase is not connected.';
+          setBookingErrors((prev) => ({ ...prev, [order.id]: noDbMsg }));
+          if (!options?.silent) showToast(noDbMsg);
+          return { booked: false, updatedOrder: order, message: noDbMsg };
+        }
+        const candidateOrder: Order = {
           ...order,
           courier: targetCourierName,
           tracking_id: consignmentId,
@@ -1059,38 +1086,54 @@ export default function App() {
           trackingUrl,
           status: 'Handed Over to Courier'
         };
-        const client = getSupabaseClient();
-        if (client) {
-          try {
-            await updateOrderWithWalletSync(client, order, updatedOrder, products, profiles);
-          } catch {
-            // Fallback direct update so consignment ID and status are always persisted
-            await client
-              .from('orders')
-              .update({
-                courier: targetCourierName,
-                tracking_id: consignmentId,
-                status: 'Handed Over to Courier'
-              })
-              .eq('id', order.id);
-          }
+        try {
+          const persisted = await persistOrderCourierBookingInDb(
+            client,
+            order,
+            candidateOrder,
+            products,
+            profiles
+          );
+          const updatedOrder: Order = {
+            ...candidateOrder,
+            courier: persisted.courier,
+            tracking_id: persisted.tracking_id,
+            consignmentId: persisted.tracking_id,
+            trackingUrl: `https://steadfast.com.bd/t/${encodeURIComponent(persisted.tracking_id)}`,
+            status: persisted.status
+          };
+          setBookingErrors((prev) => {
+            if (!prev[order.id]) return prev;
+            const next = { ...prev };
+            delete next[order.id];
+            return next;
+          });
+          setOrders((prev) => {
+            const exists = prev.some((o) => o.id === updatedOrder.id);
+            return exists
+              ? prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
+              : [updatedOrder, ...prev];
+          });
+          setInspectedOrder((prev) => (prev && prev.id === updatedOrder.id ? updatedOrder : prev));
+          const msg = data?.message || `Booked with Steadfast: ${persisted.tracking_id}`;
+          if (!options?.silent) showToast(msg);
+          return { booked: true, updatedOrder, message: msg };
+        } catch (dbErr: any) {
+          const persistMsg =
+            dbErr?.message ||
+            'Steadfast created the consignment, but saving it to Supabase failed.';
+          setBookingErrors((prev) => ({ ...prev, [order.id]: persistMsg }));
+          if (!options?.silent) showToast(persistMsg);
+          return { booked: false, updatedOrder: order, message: persistMsg };
         }
-        setOrders((prev) => {
-          const exists = prev.some((o) => o.id === updatedOrder.id);
-          return exists
-            ? prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
-            : [updatedOrder, ...prev];
-        });
-        setInspectedOrder((prev) => (prev && prev.id === updatedOrder.id ? updatedOrder : prev));
-        const msg = data?.message || `Booked with Steadfast: ${consignmentId}`;
-        if (!options?.silent) showToast(msg);
-        return { booked: true, updatedOrder, message: msg };
       }
-      const failMsg = data?.message || 'Courier booking failed.';
+      const failMsg = data?.message || 'Steadfast did not confirm the booking.';
+      setBookingErrors((prev) => ({ ...prev, [order.id]: failMsg }));
       if (!options?.silent) showToast(failMsg);
       return { booked: false, updatedOrder: order, message: failMsg };
     } catch {
       const errMsg = 'Courier API unavailable — try again.';
+      setBookingErrors((prev) => ({ ...prev, [order.id]: errMsg }));
       if (!options?.silent) showToast(errMsg);
       return { booked: false, updatedOrder: order, message: errMsg };
     }
@@ -1102,7 +1145,7 @@ export default function App() {
       const result = await bookOrderWithCourier(order, { silent: false });
       if (result.booked) {
         setInspectedOrder((prev) => (prev && prev.id === order.id ? result.updatedOrder : prev));
-        void refreshAllData();
+        await refreshAllData();
       }
       return result.booked;
     } finally {
@@ -2165,6 +2208,11 @@ export default function App() {
                                 {!consignmentId && !trackingUrl ? (
                                   <div className="space-y-1.5">
                                     <span className="text-xs text-stone-500 italic block">Not booked yet</span>
+                                    {bookingErrors[order.id] && (
+                                      <span className="text-[11px] text-rose-700 font-semibold block break-words">
+                                        {bookingErrors[order.id]}
+                                      </span>
+                                    )}
                                     {(!order.courier || order.courier.toLowerCase().includes('steadfast')) && (
                                       <button
                                         type="button"
@@ -3137,6 +3185,11 @@ export default function App() {
                                 {!consignmentId && !trackingUrl ? (
                                   <div className="space-y-1.5">
                                     <span className="text-xs text-stone-500 italic block">Not booked yet</span>
+                                    {bookingErrors[order.id] && (
+                                      <span className="text-[11px] text-rose-700 font-semibold block break-words">
+                                        {bookingErrors[order.id]}
+                                      </span>
+                                    )}
                                     {(!order.courier || order.courier.toLowerCase().includes('steadfast')) && (
                                       <button
                                         type="button"
@@ -3600,7 +3653,7 @@ export default function App() {
                         <FlaskConical className="w-5 h-5 text-[#c9a227]" /> Test Data ({totalTestDataCount})
                       </h2>
                       <p className="text-xs text-stone-600 mt-1 max-w-2xl">
-                        Only records auto-flagged with a TEST marker or manually marked as test data appear below. Deleting from this section permanently removes ONLY test data from Supabase — real orders, real users, real withdrawals, real products, couriers, and site settings are never touched.
+                        Only records with an explicit <span className="font-mono font-semibold">is_test = true</span> flag (created as test data or manually marked by Admin) appear below. Deleting from this section permanently removes ONLY explicitly flagged test data from Supabase — real orders, real users, real withdrawals, real products, admin accounts, couriers, the notice, and site settings are never touched.
                       </p>
                     </div>
                     <button
@@ -3612,6 +3665,22 @@ export default function App() {
                       <Trash2 className="w-4 h-4" /> Delete all test data ({totalTestDataCount})
                     </button>
                   </div>
+
+                  {testDataImpact.allConflicts.length > 0 && (
+                    <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 text-xs space-y-1">
+                      <p className="font-bold">
+                        Safeguard active — non-test records are protected:
+                      </p>
+                      <ul className="space-y-0.5">
+                        {testDataImpact.allConflicts.map((conflict, idx) => (
+                          <li key={idx}>• {conflict}</li>
+                        ))}
+                      </ul>
+                      <p className="text-rose-800 pt-1">
+                        Unmark the test user/product or handle those non-test records first before deleting.
+                      </p>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
                     <div className="p-3 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0]">
@@ -4302,6 +4371,7 @@ export default function App() {
           onClose={() => setInspectedOrder(null)}
           onSyncTracking={handleSyncOrderTracking}
           onBookCourier={handleBookCourier}
+          bookingError={bookingErrors[inspectedOrder.id] || null}
           isAdmin={isAdmin}
           onMessageOrder={(ord) => {
             setInspectedOrder(null);
@@ -4437,7 +4507,7 @@ export default function App() {
               } else {
                 showToast(`Order ${shortOrderCode(created.id)} created in Supabase!`);
               }
-              void refreshAllData();
+              await refreshAllData();
             } catch (err: any) {
               showToast(`Create order failed: ${err?.message || 'Error'}`);
             } finally {
@@ -4556,7 +4626,73 @@ export default function App() {
         />
       )}
 
-      {pendingDelete && isAdmin && (
+      {pendingDelete && isAdmin && (() => {
+        const recordLines: string[] = [];
+        let warningMessage: string | null = null;
+        let blocked = false;
+
+        if (pendingDelete.kind === 'all-test-data') {
+          testOrdersList.forEach(({ order }) =>
+            recordLines.push(`Order ${shortOrderCode(order.id)} — ${order.customerName} (৳${computeOrderTotal(order)})`)
+          );
+          testUsersList.forEach(({ profile }) =>
+            recordLines.push(`User ${profile.name} (${profile.email})`)
+          );
+          testWithdrawalsList.forEach(({ withdrawal }) =>
+            recordLines.push(
+              `Withdrawal ${shortWithdrawalCode(withdrawal.id)} — ৳${withdrawal.amount} (${withdrawal.method} ${withdrawal.number})`
+            )
+          );
+          testProductsList.forEach(({ product }) =>
+            recordLines.push(`Product ${product.title} (${product.category})`)
+          );
+          if (testDataImpact.allConflicts.length > 0) {
+            blocked = true;
+            warningMessage = `Deletion refused because non-test records would be affected: ${testDataImpact.allConflicts.join('; ')}`;
+          }
+        } else if (pendingDelete.kind === 'user' && pendingDelete.testOnly) {
+          recordLines.push(`Test User: ${pendingDelete.profile.name} (${pendingDelete.profile.email})`);
+          const userConflicts = testDataImpact.blockedUserConflicts[pendingDelete.profile.id] || [];
+          if (
+            pendingDelete.profile.id === currentUser.id ||
+            isAdminProfile(pendingDelete.profile) ||
+            !isExplicitTestUser(pendingDelete.profile, testDataRegistry)
+          ) {
+            blocked = true;
+            warningMessage = 'Deletion refused: this user does not have an explicit is_test = true flag or is an admin account.';
+          } else if (userConflicts.length > 0) {
+            blocked = true;
+            warningMessage = `Deletion refused because non-test records would be affected: ${userConflicts.join('; ')}`;
+          }
+        } else if (pendingDelete.kind === 'product' && pendingDelete.testOnly) {
+          recordLines.push(`Test Product: ${pendingDelete.product.title} (${pendingDelete.product.category})`);
+          const prodConflicts = testDataImpact.blockedProductConflicts[pendingDelete.product.id] || [];
+          if (!isExplicitTestProduct(pendingDelete.product, testDataRegistry)) {
+            blocked = true;
+            warningMessage = 'Deletion refused: this product does not have an explicit is_test = true flag.';
+          } else if (prodConflicts.length > 0) {
+            blocked = true;
+            warningMessage = `Deletion refused because non-test records would be affected: ${prodConflicts.join('; ')}`;
+          }
+        } else if (pendingDelete.kind === 'order' && pendingDelete.testOnly) {
+          recordLines.push(
+            `Test Order: ${shortOrderCode(pendingDelete.order.id)} — ${pendingDelete.order.customerName} (৳${computeOrderTotal(pendingDelete.order)})`
+          );
+          if (!isExplicitTestOrder(pendingDelete.order, testDataRegistry)) {
+            blocked = true;
+            warningMessage = 'Deletion refused: this order does not have an explicit is_test = true flag.';
+          }
+        } else if (pendingDelete.kind === 'withdrawal' && pendingDelete.testOnly) {
+          recordLines.push(
+            `Test Withdrawal: ${shortWithdrawalCode(pendingDelete.withdrawal.id)} — ৳${pendingDelete.withdrawal.amount} (${pendingDelete.withdrawal.method} ${pendingDelete.withdrawal.number})`
+          );
+          if (!isExplicitTestWithdrawal(pendingDelete.withdrawal, testDataRegistry)) {
+            blocked = true;
+            warningMessage = 'Deletion refused: this withdrawal does not have an explicit is_test = true flag.';
+          }
+        }
+
+        return (
         <ConfirmDeleteModal
           title={
             pendingDelete.kind === 'all-test-data'
@@ -4580,11 +4716,16 @@ export default function App() {
               ? `${shortOrderCode(pendingDelete.order.id)} — ${pendingDelete.order.customerName} (৳${computeOrderTotal(pendingDelete.order)})`
               : `${pendingDelete.product.title} (${pendingDelete.product.category})`
           }
+          recordLines={recordLines}
+          warningMessage={warningMessage}
+          blocked={blocked}
           description={
             pendingDelete.kind === 'all-test-data'
-              ? 'This will permanently remove ONLY the flagged/marked test records listed above from Supabase (including wallet, withdrawal, message, and order rows belonging to deleted test users). Real orders, real users, real withdrawals, real products, couriers, and site settings will NOT be touched.'
+              ? 'This will permanently remove ONLY the explicitly flagged (is_test = true) records listed above from Supabase. Real orders, real users, real withdrawals, real products, admin accounts, couriers, the notice, and site settings will NOT be touched.'
               : pendingDelete.kind === 'user'
-              ? 'This will permanently delete this user profile from Supabase and clean up their wallet, withdrawal history, messages, and user orders. Any catalog products assigned to this user will be unassigned safely.'
+              ? pendingDelete.testOnly
+                ? 'This will permanently delete ONLY this explicitly flagged test user profile (and their wallet). Deletion is blocked if they own any non-test orders or non-test withdrawals.'
+                : 'This will permanently delete this user profile from Supabase and clean up their wallet, withdrawal history, messages, and user orders. Any catalog products assigned to this user will be unassigned safely.'
               : pendingDelete.kind === 'withdrawal'
               ? 'This will permanently remove this withdrawal history record from Supabase. It will not come back after reloading.'
               : pendingDelete.kind === 'order'
@@ -4594,6 +4735,7 @@ export default function App() {
           busy={busy}
           onCancel={() => setPendingDelete(null)}
           onConfirm={async () => {
+            if (blocked) return;
             const client = getSupabaseClient();
             if (!client) return;
             setBusy(true);
@@ -4615,11 +4757,22 @@ export default function App() {
                 if (
                   pendingDelete.testOnly &&
                   (pendingDelete.profile.id === currentUser.id ||
-                    !getUserTestReason(pendingDelete.profile, testDataRegistry))
+                    isAdminProfile(pendingDelete.profile) ||
+                    !isExplicitTestUser(pendingDelete.profile, testDataRegistry))
                 ) {
-                  throw new Error('Safety block: this user is not flagged as test data.');
+                  throw new Error('Safety block: this user is not explicitly flagged as test data.');
                 }
-                await deleteUserInDb(client, pendingDelete.profile.id);
+                await deleteUserInDb(
+                  client,
+                  pendingDelete.profile.id,
+                  pendingDelete.testOnly
+                    ? {
+                        testOnly: true,
+                        allowedOrderIds: testOrdersList.map((t) => t.order.id),
+                        allowedWithdrawalIds: testWithdrawalsList.map((t) => t.withdrawal.id)
+                      }
+                    : undefined
+                );
                 const nextReg = await pruneDeletedTestIdsInDb(client, testDataRegistry, {
                   users: [pendingDelete.profile.id]
                 });
@@ -4630,9 +4783,9 @@ export default function App() {
               } else if (pendingDelete.kind === 'withdrawal') {
                 if (
                   pendingDelete.testOnly &&
-                  !getWithdrawalTestReason(pendingDelete.withdrawal, testDataRegistry, profiles)
+                  !isExplicitTestWithdrawal(pendingDelete.withdrawal, testDataRegistry)
                 ) {
-                  throw new Error('Safety block: this withdrawal is not flagged as test data.');
+                  throw new Error('Safety block: this withdrawal is not explicitly flagged as test data.');
                 }
                 await deleteWithdrawalInDb(client, pendingDelete.withdrawal.id);
                 const nextReg = await pruneDeletedTestIdsInDb(client, testDataRegistry, {
@@ -4644,9 +4797,9 @@ export default function App() {
               } else if (pendingDelete.kind === 'order') {
                 if (
                   pendingDelete.testOnly &&
-                  !getOrderTestReason(pendingDelete.order, testDataRegistry, profiles)
+                  !isExplicitTestOrder(pendingDelete.order, testDataRegistry)
                 ) {
-                  throw new Error('Safety block: this order is not flagged as test data.');
+                  throw new Error('Safety block: this order is not explicitly flagged as test data.');
                 }
                 await deleteOrderInDb(client, pendingDelete.order, products, profiles);
                 const nextReg = await pruneDeletedTestIdsInDb(client, testDataRegistry, {
@@ -4659,11 +4812,20 @@ export default function App() {
               } else if (pendingDelete.kind === 'product') {
                 if (
                   pendingDelete.testOnly &&
-                  !getProductTestReason(pendingDelete.product, testDataRegistry)
+                  !isExplicitTestProduct(pendingDelete.product, testDataRegistry)
                 ) {
-                  throw new Error('Safety block: this product is not flagged as test data.');
+                  throw new Error('Safety block: this product is not explicitly flagged as test data.');
                 }
-                await deleteProductInDb(client, pendingDelete.product.id);
+                await deleteProductInDb(
+                  client,
+                  pendingDelete.product.id,
+                  pendingDelete.testOnly
+                    ? {
+                        testOnly: true,
+                        allowedOrderIds: testOrdersList.map((t) => t.order.id)
+                      }
+                    : undefined
+                );
                 const nextReg = await pruneDeletedTestIdsInDb(client, testDataRegistry, {
                   products: [pendingDelete.product.id]
                 });
@@ -4681,7 +4843,8 @@ export default function App() {
             }
           }}
         />
-      )}
+        );
+      })()}
     </div>
   );
 }

@@ -20,12 +20,14 @@ import {
   type WithdrawalRequest
 } from '../types';
 import {
-  getOrderTestReason,
-  getProductTestReason,
-  getUserTestReason,
-  getWithdrawalTestReason,
+  analyzeTestDataDeletionImpact,
+  fetchTestDataRegistry,
   hasTestMarker,
   isAdminProfile,
+  isExplicitTestOrder,
+  isExplicitTestProduct,
+  isExplicitTestUser,
+  isExplicitTestWithdrawal,
   parseTestDataRegistry,
   pruneDeletedTestIdsInDb,
   registerTestIdInDb
@@ -376,7 +378,7 @@ function normalizeProfile(row: any): Profile {
     payout_number: String(row.payout_number || ''),
     status,
     created_at: String(row.created_at || new Date().toISOString()),
-    is_test: Boolean(row.is_test)
+    is_test: row.is_test === true
   };
 }
 
@@ -402,7 +404,7 @@ function normalizeProduct(row: any): Product {
     drive_image_url: parsedImages.driveImageUrl,
     status: String(row.status || 'In Stock'),
     created_at: String(row.created_at || new Date().toISOString()),
-    is_test: Boolean(row.is_test)
+    is_test: row.is_test === true
   };
 }
 
@@ -438,7 +440,7 @@ function normalizeOrder(row: any, allItems: OrderItem[]): Order {
     customerAddress: parsedAddr.customerAddress,
     giftNote: parsedAddr.giftNote,
     advancePaid,
-    is_test: Boolean(row.is_test)
+    is_test: row.is_test === true
   };
 
   const resolvedTracking = getOrderTrackingInfo(baseOrder);
@@ -468,7 +470,7 @@ function normalizeWithdrawal(row: any): WithdrawalRequest {
     amount: Number(row.amount) || 0,
     status,
     created_at: String(row.created_at || new Date().toISOString()),
-    is_test: Boolean(row.is_test)
+    is_test: row.is_test === true
   };
 }
 
@@ -612,18 +614,26 @@ export async function ensureProfileAndWallet(
 
   await ensureWalletRow(client, authUser.id);
   const profile = normalizeProfile(newProfile);
-  if (
-    !isAdmin &&
-    (hasTestMarker(profile.name) ||
-      hasTestMarker(profile.email) ||
-      hasTestMarker(profile.phone) ||
-      hasTestMarker(profile.shop_name))
-  ) {
-    profile.is_test = true;
-    try {
-      await registerTestIdInDb(client, 'users', profile.id);
-    } catch {
-      // Auto-detection via TEST marker still works even if settings write fails
+  if (!isAdmin) {
+    const userReason =
+      extra?.is_test === true
+        ? 'Created with is_test = true'
+        : hasTestMarker(profile.name)
+        ? 'Created with TEST in name'
+        : hasTestMarker(profile.email)
+        ? 'Created with TEST in email'
+        : hasTestMarker(profile.phone)
+        ? 'Created with TEST in phone'
+        : hasTestMarker(profile.shop_name)
+        ? 'Created with TEST in shop name'
+        : '';
+    if (userReason) {
+      profile.is_test = true;
+      try {
+        await registerTestIdInDb(client, 'users', profile.id, userReason);
+      } catch {
+        // Non-fatal
+      }
     }
   }
   return profile;
@@ -756,13 +766,13 @@ export async function fetchAllAppData(client: SupabaseClient): Promise<FullAppDa
     .filter((r: any) => r && String(r.role || '').toLowerCase() !== 'buyer')
     .map((r: any) => {
       const p = normalizeProfile(r);
-      return { ...p, is_test: Boolean(getUserTestReason(p, testDataRegistry)) };
+      return { ...p, is_test: isExplicitTestUser(p, testDataRegistry) };
     });
 
   const wallets = (walletsRes.data || []).map(normalizeWallet);
   const products = (productsRes.data || []).map((r: any) => {
     const prod = normalizeProduct(r);
-    return { ...prod, is_test: Boolean(getProductTestReason(prod, testDataRegistry)) };
+    return { ...prod, is_test: isExplicitTestProduct(prod, testDataRegistry) };
   });
 
   const orderItems: OrderItem[] = (orderItemsRes.data || []).map((row: any) => ({
@@ -775,11 +785,11 @@ export async function fetchAllAppData(client: SupabaseClient): Promise<FullAppDa
 
   const orders = (ordersRes.data || []).map((row: any) => {
     const ord = normalizeOrder(row, orderItems);
-    return { ...ord, is_test: Boolean(getOrderTestReason(ord, testDataRegistry, profiles)) };
+    return { ...ord, is_test: isExplicitTestOrder(ord, testDataRegistry) };
   });
   const withdrawals = (withdrawalsRes.data || []).map((row: any) => {
     const wdr = normalizeWithdrawal(row);
-    return { ...wdr, is_test: Boolean(getWithdrawalTestReason(wdr, testDataRegistry, profiles)) };
+    return { ...wdr, is_test: isExplicitTestWithdrawal(wdr, testDataRegistry) };
   });
   const messages = (messagesRes.data || []).map(normalizeMessage);
 
@@ -812,6 +822,7 @@ export async function createProductInDb(
     uploaded_image_url?: string;
     drive_link?: string;
     status: string;
+    is_test?: boolean;
   }
 ): Promise<Product> {
   const price = Math.max(0, Number(input.price) || 0);
@@ -842,10 +853,18 @@ export async function createProductInDb(
   const { error } = await client.from('products').insert(row);
   if (error) throw error;
   const created = normalizeProduct(row);
-  if (hasTestMarker(created.title) || hasTestMarker(created.description)) {
+  const productReason =
+    input.is_test === true
+      ? 'Created with is_test = true'
+      : hasTestMarker(created.title)
+      ? 'Created with TEST in title'
+      : hasTestMarker(created.description)
+      ? 'Created with TEST in description'
+      : '';
+  if (productReason) {
     created.is_test = true;
     try {
-      await registerTestIdInDb(client, 'products', created.id);
+      await registerTestIdInDb(client, 'products', created.id, productReason);
     } catch {
       // Non-fatal
     }
@@ -882,7 +901,33 @@ export async function updateProductInDb(client: SupabaseClient, product: Product
   if (error) throw error;
 }
 
-export async function deleteProductInDb(client: SupabaseClient, productId: string): Promise<void> {
+export async function deleteProductInDb(
+  client: SupabaseClient,
+  productId: string,
+  options?: { testOnly?: boolean; allowedOrderIds?: string[] }
+): Promise<void> {
+  if (options?.testOnly) {
+    const allowedSet = new Set(options.allowedOrderIds || []);
+    const { data: linkedItems, error: linkCheckErr } = await client
+      .from('order_items')
+      .select('order_id')
+      .eq('product_id', productId);
+    if (linkCheckErr) throw linkCheckErr;
+    const protectedOrderIds = Array.from(
+      new Set(
+        (linkedItems || [])
+          .map((row: any) => String(row.order_id || '').trim())
+          .filter((oid) => oid && !allowedSet.has(oid))
+      )
+    );
+    if (protectedOrderIds.length > 0) {
+      const codes = protectedOrderIds.map((oid) => shortOrderCode(oid)).join(', ');
+      throw new Error(
+        `Safety block: cannot delete test product because it is referenced by non-test order(s): ${codes}`
+      );
+    }
+  }
+
   await client.from('messages').update({ product_id: null }).eq('product_id', productId);
   const { error: itemErr } = await client.from('order_items').delete().eq('product_id', productId);
   if (itemErr) throw itemErr;
@@ -913,6 +958,7 @@ export async function createOrderWithItemInDb(
     giftNote?: string;
     status?: OrderStatus;
     profitOwnerId?: string | null;
+    is_test?: boolean;
   }
 ): Promise<Order> {
   const qty = Math.max(1, Number(input.qty) || 1);
@@ -977,16 +1023,21 @@ export async function createOrderWithItemInDb(
   }
 
   const createdOrder = normalizeOrder(orderRow, [itemRow]);
-  if (
-    hasTestMarker(createdOrder.customerName) ||
-    hasTestMarker(createdOrder.customerPhone) ||
-    hasTestMarker(createdOrder.customerAddress) ||
-    hasTestMarker(createdOrder.giftNote) ||
-    hasTestMarker(createdOrder.tracking_id)
-  ) {
+  // Explicit creation-time test flagging ONLY (never inspects tracking_id or courier)
+  const orderReason =
+    input.is_test === true
+      ? 'Created with is_test = true'
+      : hasTestMarker(createdOrder.customerName)
+      ? 'Created with TEST in customer name'
+      : hasTestMarker(createdOrder.customerPhone)
+      ? 'Created with TEST in customer phone'
+      : hasTestMarker(createdOrder.giftNote)
+      ? 'Created with TEST in note'
+      : '';
+  if (orderReason) {
     createdOrder.is_test = true;
     try {
-      await registerTestIdInDb(client, 'orders', createdOrder.id);
+      await registerTestIdInDb(client, 'orders', createdOrder.id, orderReason);
     } catch {
       // Non-fatal
     }
@@ -1070,6 +1121,71 @@ export async function updateOrderWithWalletSync(
   }
 }
 
+/**
+ * Persists a confirmed courier booking onto the order row in Supabase and verifies
+ * that the saved row contains the exact courier name, tracking_id, and status.
+ * NEVER touches is_test or test_data_registry.
+ */
+export async function persistOrderCourierBookingInDb(
+  client: SupabaseClient,
+  previousOrder: Order,
+  updatedOrder: Order,
+  products: Product[],
+  profiles: Profile[]
+): Promise<{ courier: string; tracking_id: string; status: OrderStatus }> {
+  const courier = (updatedOrder.courier || 'Steadfast').trim() || 'Steadfast';
+  const trackingId = String(updatedOrder.tracking_id || '').trim();
+  const status: OrderStatus = updatedOrder.status || 'Handed Over to Courier';
+  if (!trackingId) {
+    throw new Error('Cannot save courier booking without a confirmed consignment/tracking ID.');
+  }
+
+  let primaryError: any = null;
+  try {
+    await updateOrderWithWalletSync(
+      client,
+      previousOrder,
+      { ...updatedOrder, courier, tracking_id: trackingId, status },
+      products,
+      profiles
+    );
+  } catch (err) {
+    primaryError = err;
+    const { error: fallbackErr } = await client
+      .from('orders')
+      .update({
+        courier,
+        tracking_id: trackingId,
+        status
+      })
+      .eq('id', updatedOrder.id);
+    if (fallbackErr) {
+      throw fallbackErr;
+    }
+  }
+
+  // Verify the booking persisted in Supabase
+  const { data: verified, error: verifyErr } = await client
+    .from('orders')
+    .select('id, courier, tracking_id, status')
+    .eq('id', updatedOrder.id)
+    .maybeSingle();
+
+  if (verifyErr) throw verifyErr;
+  if (!verified || String(verified.tracking_id || '').trim() !== trackingId) {
+    throw new Error(
+      primaryError?.message ||
+        'Courier booking was created with Steadfast, but saving the consignment ID to Supabase failed.'
+    );
+  }
+
+  return {
+    courier: String(verified.courier || courier),
+    tracking_id: String(verified.tracking_id || trackingId).trim(),
+    status: (verified.status || status) as OrderStatus
+  };
+}
+
 export async function deleteOrderInDb(
   client: SupabaseClient,
   order: Order,
@@ -1107,6 +1223,7 @@ export async function createWithdrawalInDb(
     method: 'bKash' | 'Bkash' | 'Nagad';
     number: string;
     amount: number;
+    is_test?: boolean;
   }
 ): Promise<WithdrawalRequest> {
   const row = {
@@ -1122,10 +1239,16 @@ export async function createWithdrawalInDb(
   const { error } = await client.from('withdrawals').insert(row);
   if (error) throw error;
   const createdWdr = normalizeWithdrawal(row);
-  if (hasTestMarker(createdWdr.number)) {
+  const wdrReason =
+    input.is_test === true
+      ? 'Created with is_test = true'
+      : hasTestMarker(createdWdr.number)
+      ? 'Created with TEST in payout number'
+      : '';
+  if (wdrReason) {
     createdWdr.is_test = true;
     try {
-      await registerTestIdInDb(client, 'withdrawals', createdWdr.id);
+      await registerTestIdInDb(client, 'withdrawals', createdWdr.id, wdrReason);
     } catch {
       // Non-fatal
     }
@@ -1213,26 +1336,78 @@ export async function deleteWithdrawalInDb(client: SupabaseClient, withdrawalId:
   }
 }
 
-export async function deleteUserInDb(client: SupabaseClient, userId: string): Promise<void> {
-  // 1. Delete messages sent or received by this user
-  const { error: sentMsgErr } = await client.from('messages').delete().eq('sender_id', userId);
-  if (sentMsgErr) throw sentMsgErr;
-  const { error: recvMsgErr } = await client.from('messages').delete().eq('receiver_id', userId);
-  if (recvMsgErr) throw recvMsgErr;
+export async function deleteUserInDb(
+  client: SupabaseClient,
+  userId: string,
+  options?: { testOnly?: boolean; allowedOrderIds?: string[]; allowedWithdrawalIds?: string[] }
+): Promise<void> {
+  // 0. Hard safety guard: NEVER allow deleting an admin account
+  const { data: targetProfile, error: profCheckErr } = await client
+    .from('profiles')
+    .select('id, email, role, name')
+    .eq('id', userId)
+    .maybeSingle();
+  if (profCheckErr) throw profCheckErr;
+  if (
+    targetProfile &&
+    (String(targetProfile.role || '').toLowerCase() === 'admin' ||
+      String(targetProfile.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase())
+  ) {
+    throw new Error('Safety block: admin accounts cannot be deleted.');
+  }
 
-  // 2. Delete orders placed by this user (and their order_items & message links)
+  // Fetch orders and withdrawals belonging to this user first
   const { data: userOrders, error: fetchOrdersErr } = await client
     .from('orders')
     .select('id')
     .eq('buyer_id', userId);
   if (fetchOrdersErr) throw fetchOrdersErr;
 
+  const { data: userWithdrawals, error: fetchWdrErr } = await client
+    .from('withdrawals')
+    .select('id')
+    .eq('user_id', userId);
+  if (fetchWdrErr) throw fetchWdrErr;
+
   const orderIds = (userOrders || []).map((row: any) => String(row.id)).filter(Boolean);
+  const withdrawalIds = (userWithdrawals || []).map((row: any) => String(row.id)).filter(Boolean);
+
+  // In testOnly mode, NEVER cascade-delete any non-test order or non-test withdrawal!
+  if (options?.testOnly) {
+    const allowedOrderSet = new Set(options.allowedOrderIds || []);
+    const allowedWdrSet = new Set(options.allowedWithdrawalIds || []);
+    const protectedOrders = orderIds.filter((oid) => !allowedOrderSet.has(oid));
+    const protectedWithdrawals = withdrawalIds.filter((wid) => !allowedWdrSet.has(wid));
+    if (protectedOrders.length > 0 || protectedWithdrawals.length > 0) {
+      const parts: string[] = [];
+      if (protectedOrders.length > 0) {
+        parts.push(
+          `${protectedOrders.length} non-test order(s): ${protectedOrders.map((oid) => shortOrderCode(oid)).join(', ')}`
+        );
+      }
+      if (protectedWithdrawals.length > 0) {
+        parts.push(
+          `${protectedWithdrawals.length} non-test withdrawal(s): ${protectedWithdrawals.map((wid) => shortWithdrawalCode(wid)).join(', ')}`
+        );
+      }
+      throw new Error(
+        `Safety block: cannot delete test user "${targetProfile?.name || userId}" because they own ${parts.join(' and ')}.`
+      );
+    }
+  }
+
+  // 1. Delete messages sent or received by this user
+  const { error: sentMsgErr } = await client.from('messages').delete().eq('sender_id', userId);
+  if (sentMsgErr) throw sentMsgErr;
+  const { error: recvMsgErr } = await client.from('messages').delete().eq('receiver_id', userId);
+  if (recvMsgErr) throw recvMsgErr;
+
+  // 2. Delete orders placed by this user (already safety-checked in testOnly mode)
   if (orderIds.length > 0) {
     await client.from('messages').update({ order_id: null }).in('order_id', orderIds);
     const { error: itemsErr } = await client.from('order_items').delete().in('order_id', orderIds);
     if (itemsErr) throw itemsErr;
-    const { error: ordersErr } = await client.from('orders').delete().eq('buyer_id', userId);
+    const { error: ordersErr } = await client.from('orders').delete().in('id', orderIds);
     if (ordersErr) throw ordersErr;
   }
 
@@ -1243,9 +1418,11 @@ export async function deleteUserInDb(client: SupabaseClient, userId: string): Pr
     .eq('seller_id', userId);
   if (prodErr) throw prodErr;
 
-  // 4. Delete this user's withdrawal history
-  const { error: wdrErr } = await client.from('withdrawals').delete().eq('user_id', userId);
-  if (wdrErr) throw wdrErr;
+  // 4. Delete this user's withdrawal history (already safety-checked in testOnly mode)
+  if (withdrawalIds.length > 0) {
+    const { error: wdrErr } = await client.from('withdrawals').delete().in('id', withdrawalIds);
+    if (wdrErr) throw wdrErr;
+  }
 
   // 5. Delete this user's wallet row
   const { error: walletErr } = await client.from('wallet').delete().eq('user_id', userId);
@@ -1312,48 +1489,63 @@ export async function deleteAllTestDataInDb(
   deletedProducts: number;
   nextRegistry: TestDataRegistry;
 }> {
-  // Safety re-verification: strictly collect ONLY flagged/marked test data, never admin or real records
-  const testUsers = input.profiles.filter(
-    (p) =>
-      p.id !== input.currentAdminId &&
-      !isAdminProfile(p) &&
-      Boolean(getUserTestReason(p, input.registry))
-  );
-  const testWithdrawals = input.withdrawals.filter((w) =>
-    Boolean(getWithdrawalTestReason(w, input.registry, input.profiles))
-  );
-  const testOrders = input.orders.filter((o) =>
-    Boolean(getOrderTestReason(o, input.registry, input.profiles))
-  );
-  const testProducts = input.products.filter((p) =>
-    Boolean(getProductTestReason(p, input.registry))
-  );
+  // Always load the freshest explicit test_data_registry directly from Supabase
+  const freshRegistry = await fetchTestDataRegistry(client).catch(() => input.registry);
+
+  // Strict pre-flight audit: ONLY records with explicit is_test === true (never false/null, never admin)
+  const impact = analyzeTestDataDeletionImpact({
+    orders: input.orders,
+    profiles: input.profiles,
+    withdrawals: input.withdrawals,
+    products: input.products,
+    registry: freshRegistry,
+    currentAdminId: input.currentAdminId
+  });
+
+  // Hard safeguard: REFUSE if deleting any flagged test user/product would affect ANY non-test record
+  if (impact.allConflicts.length > 0) {
+    throw new Error(
+      `Safety block: Delete all test data aborted because non-test records would be affected — ${impact.allConflicts.join('; ')}`
+    );
+  }
 
   const deletedWithdrawalIds: string[] = [];
-  for (const w of testWithdrawals) {
+  for (const w of impact.testWithdrawals) {
+    if (!isExplicitTestWithdrawal(w, freshRegistry)) continue;
     await deleteWithdrawalInDb(client, w.id);
     deletedWithdrawalIds.push(w.id);
   }
 
   const deletedOrderIds: string[] = [];
-  for (const o of testOrders) {
+  for (const o of impact.testOrders) {
+    if (!isExplicitTestOrder(o, freshRegistry)) continue;
     await deleteOrderInDb(client, o, input.products, input.profiles);
     deletedOrderIds.push(o.id);
   }
 
   const deletedProductIds: string[] = [];
-  for (const p of testProducts) {
-    await deleteProductInDb(client, p.id);
+  for (const p of impact.testProducts) {
+    if (!isExplicitTestProduct(p, freshRegistry)) continue;
+    await deleteProductInDb(client, p.id, { testOnly: true, allowedOrderIds: [] });
     deletedProductIds.push(p.id);
   }
 
   const deletedUserIds: string[] = [];
-  for (const u of testUsers) {
-    await deleteUserInDb(client, u.id);
+  for (const u of impact.testUsers) {
+    if (u.id === input.currentAdminId || isAdminProfile(u) || !isExplicitTestUser(u, freshRegistry)) {
+      continue;
+    }
+    // At this point all explicit test orders and test withdrawals have been deleted,
+    // so allowedOrderIds and allowedWithdrawalIds are empty — DB verification guarantees ZERO real records are touched.
+    await deleteUserInDb(client, u.id, {
+      testOnly: true,
+      allowedOrderIds: [],
+      allowedWithdrawalIds: []
+    });
     deletedUserIds.push(u.id);
   }
 
-  const nextRegistry = await pruneDeletedTestIdsInDb(client, input.registry, {
+  const nextRegistry = await pruneDeletedTestIdsInDb(client, freshRegistry, {
     orders: deletedOrderIds,
     users: deletedUserIds,
     withdrawals: deletedWithdrawalIds,

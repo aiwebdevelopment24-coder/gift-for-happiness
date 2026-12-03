@@ -308,14 +308,20 @@ export function OrderInspectionModal({
   sellerName,
   onClose,
   onSyncTracking,
-  onMessageOrder, onBookCourier, isAdmin
+  onMessageOrder,
+  onBookCourier,
+  bookingError,
+  isAdmin
 }: {
   order: Order;
   products: Product[];
   sellerName: string;
   onClose: () => void;
   onSyncTracking: (order: Order) => void;
-  onMessageOrder: (order: Order) => void; onBookCourier?: (order: Order) => Promise<boolean>; isAdmin?: boolean;
+  onMessageOrder: (order: Order) => void;
+  onBookCourier?: (order: Order) => Promise<boolean>;
+  bookingError?: string | null;
+  isAdmin?: boolean;
 }) {
   const computedTotal = computeOrderTotal(order);
   const profit = computeOrderProfit(order, products);
@@ -359,9 +365,19 @@ export function OrderInspectionModal({
               <Truck className="w-4 h-4 shrink-0" /> {order.courier}
             </p>
             {!consignmentId && !trackingUrl ? (
-              <p className="text-xs text-stone-500 italic">Not booked yet</p>
+              <div className="space-y-1">
+                <p className="text-xs text-stone-500 italic">Not booked yet</p>
+                {bookingError && (
+                  <p className="text-[11px] text-rose-700 font-semibold break-words">
+                    Booking error: {bookingError}
+                  </p>
+                )}
+              </div>
             ) : (
               <div className="space-y-0.5 py-0.5">
+                <p className="text-[11px] font-semibold text-emerald-800">
+                  Booking status: Booked ({order.courier})
+                </p>
                 <p className="font-mono text-stone-900 font-semibold break-all">
                   <span className="text-stone-500 font-sans font-medium">Consignment ID: </span>
                   {consignmentId || '—'}
@@ -1476,6 +1492,9 @@ export function ConfirmDeleteModal({
   title,
   itemLabel,
   description,
+  recordLines,
+  warningMessage,
+  blocked,
   busy,
   onCancel,
   onConfirm
@@ -1483,13 +1502,16 @@ export function ConfirmDeleteModal({
   title: string;
   itemLabel: string;
   description: string;
+  recordLines?: string[];
+  warningMessage?: string | null;
+  blocked?: boolean;
   busy: boolean;
   onCancel: () => void;
   onConfirm: () => Promise<void>;
 }) {
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl border border-[#e6dfd0] space-y-5">
+      <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl border border-[#e6dfd0] space-y-5 max-h-[90vh] overflow-y-auto">
         <div className="flex justify-between items-start gap-3">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
@@ -1510,9 +1532,24 @@ export function ConfirmDeleteModal({
           </button>
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0]">
+        <div className="p-3.5 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0] space-y-2">
           <p className="text-sm font-bold text-[#083b28] break-words">{itemLabel}</p>
+          {recordLines && recordLines.length > 0 && (
+            <ul className="max-h-40 overflow-y-auto space-y-1 pt-1.5 border-t border-[#e6dfd0] text-xs text-stone-800">
+              {recordLines.map((line, idx) => (
+                <li key={idx} className="font-mono break-words">
+                  • {line}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
+
+        {warningMessage && (
+          <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 text-xs font-semibold leading-relaxed">
+            {warningMessage}
+          </div>
+        )}
 
         <p className="text-xs text-stone-700 leading-relaxed">{description}</p>
 
@@ -1527,11 +1564,11 @@ export function ConfirmDeleteModal({
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || Boolean(blocked)}
             onClick={() => void onConfirm()}
-            className="px-4 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white text-xs font-semibold shadow-sm cursor-pointer"
+            className="px-4 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-40 text-white text-xs font-semibold shadow-sm cursor-pointer"
           >
-            {busy ? 'Deleting...' : 'Permanently Delete'}
+            {blocked ? 'Delete Blocked (Non-Test Data Protected)' : busy ? 'Deleting...' : 'Permanently Delete'}
           </button>
         </div>
       </div>

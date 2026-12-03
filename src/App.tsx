@@ -43,7 +43,6 @@ import {
   createOrderWithItemInDb,
   createProductInDb,
   createWithdrawalInDb,
-  deleteAllTestDataInDb,
   deleteMessageInDb,
   deleteOrderInDb,
   deleteProductInDb,
@@ -137,7 +136,6 @@ type AdminTab =
   | 'payouts'
   | 'users'
   | 'messages'
-  | 'test-data'
   | 'content'
   | 'settings';
 
@@ -301,7 +299,6 @@ export default function App() {
     | { kind: 'withdrawal'; withdrawal: WithdrawalRequest; testOnly?: boolean }
     | { kind: 'order'; order: Order; testOnly?: boolean }
     | { kind: 'product'; product: Product; testOnly?: boolean }
-    | { kind: 'all-test-data' }
     | null
   >(null);
 
@@ -618,12 +615,6 @@ export default function App() {
         .filter((item): item is { product: Product; reason: string } => Boolean(item.reason)),
     [products, testDataRegistry]
   );
-
-  const totalTestDataCount =
-    testOrdersList.length +
-    testUsersList.length +
-    testWithdrawalsList.length +
-    testProductsList.length;
 
   const testDataImpact = useMemo(
     () =>
@@ -1619,7 +1610,6 @@ export default function App() {
     { tab: 'payouts', label: 'Payouts', icon: Wallet, badge: withdrawals.length },
     { tab: 'users', label: 'Users', icon: Users, badge: profiles.length },
     { tab: 'messages', label: 'Messages', icon: MessageCircle, badge: messages.length },
-    { tab: 'test-data', label: 'Test Data', icon: FlaskConical, badge: totalTestDataCount },
     { tab: 'settings', label: 'Site Settings', icon: Settings }
   ];
 
@@ -3765,334 +3755,6 @@ export default function App() {
               />
             )}
 
-            {/* ADMIN: TEST DATA CLEANUP (ADMIN ONLY) */}
-            {adminTab === 'test-data' && isAdmin && (
-              <div className="space-y-6">
-                <div className="bg-white rounded-3xl border border-[#e6dfd0] p-6 shadow-sm space-y-4">
-                  <div className="flex flex-wrap items-start justify-between gap-4">
-                    <div>
-                      <h2 className="text-2xl font-bold text-[#083b28] flex items-center gap-2">
-                        <FlaskConical className="w-5 h-5 text-[#c9a227]" /> Test Data ({totalTestDataCount})
-                      </h2>
-                      <p className="text-xs text-stone-600 mt-1 max-w-2xl">
-                        Only records with an explicit <span className="font-mono font-semibold">is_test = true</span> flag (created as test data or manually marked by Admin) appear below. Deleting from this section permanently removes ONLY explicitly flagged test data from Supabase — real orders, real users, real withdrawals, real products, admin accounts, couriers, the notice, and site settings are never touched.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={busy || totalTestDataCount === 0}
-                      onClick={() => setPendingDelete({ kind: 'all-test-data' })}
-                      className="px-4 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm cursor-pointer shrink-0"
-                    >
-                      <Trash2 className="w-4 h-4" /> Delete all test data ({totalTestDataCount})
-                    </button>
-                  </div>
-
-                  {testDataImpact.allConflicts.length > 0 && (
-                    <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 text-xs space-y-1">
-                      <p className="font-bold">
-                        Safeguard active — non-test records are protected:
-                      </p>
-                      <ul className="space-y-0.5">
-                        {testDataImpact.allConflicts.map((conflict, idx) => (
-                          <li key={idx}>• {conflict}</li>
-                        ))}
-                      </ul>
-                      <p className="text-rose-800 pt-1">
-                        Unmark the test user/product or handle those non-test records first before deleting.
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-                    <div className="p-3 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0]">
-                      <span className="text-[11px] font-medium text-stone-700 block">Test Orders</span>
-                      <span className="text-lg font-bold font-mono tabular-nums text-[#083b28]">{testOrdersList.length}</span>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0]">
-                      <span className="text-[11px] font-medium text-stone-700 block">Test Users</span>
-                      <span className="text-lg font-bold font-mono tabular-nums text-[#083b28]">{testUsersList.length}</span>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0]">
-                      <span className="text-[11px] font-medium text-stone-700 block">Test Withdrawals</span>
-                      <span className="text-lg font-bold font-mono tabular-nums text-[#083b28]">{testWithdrawalsList.length}</span>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-[#faf7f0] border border-[#e6dfd0]">
-                      <span className="text-[11px] font-medium text-stone-700 block">Test Products</span>
-                      <span className="text-lg font-bold font-mono tabular-nums text-[#083b28]">{testProductsList.length}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Test Orders */}
-                <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
-                  <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
-                    <h3 className="text-base font-bold text-[#083b28]">Test Orders ({testOrdersList.length})</h3>
-                  </div>
-                  {testOrdersList.length === 0 ? (
-                    <div className="p-8 text-center text-xs text-stone-600">No test orders found.</div>
-                  ) : (
-                    <table className="w-full text-left border-collapse text-sm">
-                      <thead>
-                        <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
-                          <th className="py-3 px-6">Order</th>
-                          <th className="py-3 px-6">Customer &amp; Total</th>
-                          <th className="py-3 px-6">Why it is test data</th>
-                          <th className="py-3 px-6 text-right">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#ece5d5]">
-                        {testOrdersList.map(({ order, reason }) => (
-                          <tr key={order.id}>
-                            <td className="py-3.5 px-6">
-                              <span className="font-bold font-mono text-stone-900 block">{shortOrderCode(order.id)}</span>
-                              <span className="text-xs text-stone-600">{new Date(order.created_at).toLocaleDateString()}</span>
-                            </td>
-                            <td className="py-3.5 px-6">
-                              <span className="font-semibold text-stone-900 block">{order.customerName}</span>
-                              <span className="text-xs font-mono text-stone-600">
-                                {order.customerPhone || '—'} • ৳{computeOrderTotal(order)}
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-6">
-                              <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold inline-block">
-                                {reason}
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-6 text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                {testDataRegistry.orders.includes(order.id) && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      void handleToggleTestDataMark('orders', order.id, shortOrderCode(order.id), true)
-                                    }
-                                    className="px-2.5 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-800 text-xs font-semibold cursor-pointer"
-                                  >
-                                    Unmark
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => setPendingDelete({ kind: 'order', order, testOnly: true })}
-                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" /> Delete
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-
-                {/* Test Users / Sellers */}
-                <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
-                  <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
-                    <h3 className="text-base font-bold text-[#083b28]">Test Users / Sellers ({testUsersList.length})</h3>
-                  </div>
-                  {testUsersList.length === 0 ? (
-                    <div className="p-8 text-center text-xs text-stone-600">No test users or sellers found.</div>
-                  ) : (
-                    <table className="w-full text-left border-collapse text-sm">
-                      <thead>
-                        <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
-                          <th className="py-3 px-6">User / Seller</th>
-                          <th className="py-3 px-6">Shop &amp; Status</th>
-                          <th className="py-3 px-6">Why it is test data</th>
-                          <th className="py-3 px-6 text-right">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#ece5d5]">
-                        {testUsersList.map(({ profile, reason }) => (
-                          <tr key={profile.id}>
-                            <td className="py-3.5 px-6">
-                              <span className="font-bold text-stone-900 block">{profile.name}</span>
-                              <span className="text-xs text-stone-600">{profile.email}</span>
-                            </td>
-                            <td className="py-3.5 px-6">
-                              <span className="text-stone-900 block">{profile.shop_name || '—'}</span>
-                              <span className="text-xs text-stone-600 uppercase">{profile.role} • {profile.status}</span>
-                            </td>
-                            <td className="py-3.5 px-6">
-                              <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold inline-block">
-                                {reason}
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-6 text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                {testDataRegistry.users.includes(profile.id) && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      void handleToggleTestDataMark('users', profile.id, profile.name, true)
-                                    }
-                                    className="px-2.5 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-800 text-xs font-semibold cursor-pointer"
-                                  >
-                                    Unmark
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => setPendingDelete({ kind: 'user', profile, testOnly: true })}
-                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" /> Delete
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-
-                {/* Test Withdrawal Records */}
-                <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
-                  <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
-                    <h3 className="text-base font-bold text-[#083b28]">Test Withdrawal Records ({testWithdrawalsList.length})</h3>
-                  </div>
-                  {testWithdrawalsList.length === 0 ? (
-                    <div className="p-8 text-center text-xs text-stone-600">No test withdrawal records found.</div>
-                  ) : (
-                    <table className="w-full text-left border-collapse text-sm">
-                      <thead>
-                        <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
-                          <th className="py-3 px-6">Withdrawal</th>
-                          <th className="py-3 px-6">Seller &amp; Amount</th>
-                          <th className="py-3 px-6">Why it is test data</th>
-                          <th className="py-3 px-6 text-right">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#ece5d5]">
-                        {testWithdrawalsList.map(({ withdrawal, reason }) => (
-                          <tr key={withdrawal.id}>
-                            <td className="py-3.5 px-6">
-                              <span className="font-bold font-mono text-stone-900 block">{shortWithdrawalCode(withdrawal.id)}</span>
-                              <span className="text-xs text-stone-600">{withdrawal.status} • {new Date(withdrawal.created_at).toLocaleDateString()}</span>
-                            </td>
-                            <td className="py-3.5 px-6">
-                              <span className="font-semibold text-stone-900 block">{resolveSellerName(withdrawal.user_id) || 'Seller'}</span>
-                              <span className="text-xs font-mono text-stone-600">
-                                ৳{withdrawal.amount} ({withdrawal.method} — {withdrawal.number})
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-6">
-                              <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold inline-block">
-                                {reason}
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-6 text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                {testDataRegistry.withdrawals.includes(withdrawal.id) && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      void handleToggleTestDataMark(
-                                        'withdrawals',
-                                        withdrawal.id,
-                                        shortWithdrawalCode(withdrawal.id),
-                                        true
-                                      )
-                                    }
-                                    className="px-2.5 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-800 text-xs font-semibold cursor-pointer"
-                                  >
-                                    Unmark
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => setPendingDelete({ kind: 'withdrawal', withdrawal, testOnly: true })}
-                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" /> Delete
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-
-                {/* Test Products */}
-                <div className="bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
-                  <div className="px-6 py-4 border-b border-[#ece5d5] bg-[#faf7f0]/70">
-                    <h3 className="text-base font-bold text-[#083b28]">Test Products ({testProductsList.length})</h3>
-                  </div>
-                  {testProductsList.length === 0 ? (
-                    <div className="p-8 text-center text-xs text-stone-600">No test products found.</div>
-                  ) : (
-                    <table className="w-full text-left border-collapse text-sm">
-                      <thead>
-                        <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[11px] uppercase font-bold text-stone-700">
-                          <th className="py-3 px-6">Product</th>
-                          <th className="py-3 px-6">Category &amp; Prices</th>
-                          <th className="py-3 px-6">Why it is test data</th>
-                          <th className="py-3 px-6 text-right">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#ece5d5]">
-                        {testProductsList.map(({ product, reason }) => (
-                          <tr key={product.id}>
-                            <td className="py-3.5 px-6">
-                              <span className="font-bold text-[#083b28] block">{product.title}</span>
-                              <span className="text-xs text-stone-600">{product.status}</span>
-                            </td>
-                            <td className="py-3.5 px-6">
-                              <span className="text-stone-900 block">{product.category}</span>
-                              <span className="text-xs font-mono text-stone-600">
-                                Reseller ৳{product.price} • MRP ৳{product.mrp}
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-6">
-                              <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold inline-block">
-                                {reason}
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-6 text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                {testDataRegistry.products.includes(product.id) && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      void handleToggleTestDataMark('products', product.id, product.title, true)
-                                    }
-                                    className="px-2.5 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-800 text-xs font-semibold cursor-pointer"
-                                  >
-                                    Unmark
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => setPendingDelete({ kind: 'product', product, testOnly: true })}
-                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" /> Delete
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-              </div>
-            )}
-
             {/* ADMIN: SITE CONTENT */}
             {adminTab === 'content' && (
               <div className="bg-white rounded-3xl border border-[#e6dfd0] p-6 sm:p-8 shadow-sm max-w-2xl space-y-6">
@@ -4755,26 +4417,7 @@ export default function App() {
         let warningMessage: string | null = null;
         let blocked = false;
 
-        if (pendingDelete.kind === 'all-test-data') {
-          testOrdersList.forEach(({ order }) =>
-            recordLines.push(`Order ${shortOrderCode(order.id)} — ${order.customerName} (৳${computeOrderTotal(order)})`)
-          );
-          testUsersList.forEach(({ profile }) =>
-            recordLines.push(`User ${profile.name} (${profile.email})`)
-          );
-          testWithdrawalsList.forEach(({ withdrawal }) =>
-            recordLines.push(
-              `Withdrawal ${shortWithdrawalCode(withdrawal.id)} — ৳${withdrawal.amount} (${withdrawal.method} ${withdrawal.number})`
-            )
-          );
-          testProductsList.forEach(({ product }) =>
-            recordLines.push(`Product ${product.title} (${product.category})`)
-          );
-          if (testDataImpact.allConflicts.length > 0) {
-            blocked = true;
-            warningMessage = `Deletion refused because non-test records would be affected: ${testDataImpact.allConflicts.join('; ')}`;
-          }
-        } else if (pendingDelete.kind === 'user' && pendingDelete.testOnly) {
+        if (pendingDelete.kind === 'user' && pendingDelete.testOnly) {
           recordLines.push(`Test User: ${pendingDelete.profile.name} (${pendingDelete.profile.email})`);
           const userConflicts = testDataImpact.blockedUserConflicts[pendingDelete.profile.id] || [];
           if (
@@ -4819,9 +4462,7 @@ export default function App() {
         return (
         <ConfirmDeleteModal
           title={
-            pendingDelete.kind === 'all-test-data'
-              ? 'Permanently Delete All Test Data'
-              : pendingDelete.kind === 'user'
+            pendingDelete.kind === 'user'
               ? 'Permanently Delete User'
               : pendingDelete.kind === 'withdrawal'
               ? 'Permanently Delete Withdrawal Record'
@@ -4830,9 +4471,7 @@ export default function App() {
               : 'Permanently Delete Product'
           }
           itemLabel={
-            pendingDelete.kind === 'all-test-data'
-              ? `${testOrdersList.length} test order(s), ${testUsersList.length} test user(s), ${testWithdrawalsList.length} test withdrawal(s), ${testProductsList.length} test product(s) (${totalTestDataCount} total)`
-              : pendingDelete.kind === 'user'
+            pendingDelete.kind === 'user'
               ? `${pendingDelete.profile.name} (${pendingDelete.profile.email})`
               : pendingDelete.kind === 'withdrawal'
               ? `${shortWithdrawalCode(pendingDelete.withdrawal.id)} — ${resolveSellerName(pendingDelete.withdrawal.user_id) || 'Seller'} • ৳${pendingDelete.withdrawal.amount} (${pendingDelete.withdrawal.method} ${pendingDelete.withdrawal.number}, ${pendingDelete.withdrawal.status})`
@@ -4844,9 +4483,7 @@ export default function App() {
           warningMessage={warningMessage}
           blocked={blocked}
           description={
-            pendingDelete.kind === 'all-test-data'
-              ? 'This will permanently remove ONLY the explicitly flagged (is_test = true) records listed above from Supabase. Real orders, real users, real withdrawals, real products, admin accounts, couriers, the notice, and site settings will NOT be touched.'
-              : pendingDelete.kind === 'user'
+            pendingDelete.kind === 'user'
               ? pendingDelete.testOnly
                 ? 'This will permanently delete ONLY this explicitly flagged test user profile (and their wallet). Deletion is blocked if they own any non-test orders or non-test withdrawals.'
                 : 'This will permanently delete this user profile from Supabase and clean up their wallet, withdrawal history, messages, and user orders. Any catalog products assigned to this user will be unassigned safely.'
@@ -4864,20 +4501,7 @@ export default function App() {
             if (!client) return;
             setBusy(true);
             try {
-              if (pendingDelete.kind === 'all-test-data') {
-                const res = await deleteAllTestDataInDb(client, {
-                  orders,
-                  profiles,
-                  withdrawals,
-                  products,
-                  registry: testDataRegistry,
-                  currentAdminId: currentUser.id
-                });
-                setTestDataRegistry(res.nextRegistry);
-                showToast(
-                  `Deleted test data: ${res.deletedOrders} order(s), ${res.deletedUsers} user(s), ${res.deletedWithdrawals} withdrawal(s), ${res.deletedProducts} product(s).`
-                );
-              } else if (pendingDelete.kind === 'user') {
+              if (pendingDelete.kind === 'user') {
                 if (
                   pendingDelete.testOnly &&
                   (pendingDelete.profile.id === currentUser.id ||

@@ -1472,6 +1472,20 @@ export async function sendMessageInDb(
   return normalizeMessage(row);
 }
 
+export async function deleteMessageInDb(client: SupabaseClient, messageId: string): Promise<void> {
+  const { error } = await client.from('messages').delete().eq('id', messageId);
+  if (error) throw error;
+
+  const { data: check } = await client
+    .from('messages')
+    .select('id')
+    .eq('id', messageId)
+    .maybeSingle();
+  if (check) {
+    throw new Error('Message could not be permanently deleted (permission denied or still referenced).');
+  }
+}
+
 export async function deleteAllTestDataInDb(
   client: SupabaseClient,
   input: {

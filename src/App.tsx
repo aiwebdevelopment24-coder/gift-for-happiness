@@ -44,6 +44,7 @@ import {
   createProductInDb,
   createWithdrawalInDb,
   deleteAllTestDataInDb,
+  deleteMessageInDb,
   deleteOrderInDb,
   deleteProductInDb,
   deleteUserInDb,
@@ -1472,6 +1473,22 @@ export default function App() {
     }
   };
 
+  const handleDeleteMessage = async (msg: MessageRow) => {
+    const client = getSupabaseClient();
+    if (!client) return;
+    setBusy(true);
+    try {
+      await deleteMessageInDb(client, msg.id);
+      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      await refreshAllData();
+      showToast('Message permanently deleted.');
+    } catch (err: any) {
+      showToast(`Could not delete message: ${err?.message || 'Error'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (booting) {
     return (
       <div className="min-h-screen bg-[#faf7f0] islamic-pattern-light flex flex-col items-center justify-center gap-3 text-[#083b28] text-sm font-medium p-6">
@@ -2420,6 +2437,7 @@ export default function App() {
                 initialProductId={chatProductId}
                 initialOrderId={chatOrderId}
                 onSendMessage={handleSendMessage}
+                onDeleteMessage={handleDeleteMessage}
                 onRefresh={() => refreshAllData()}
               />
             )}
@@ -3639,6 +3657,7 @@ export default function App() {
                 initialProductId={chatProductId}
                 initialOrderId={chatOrderId}
                 onSendMessage={handleSendMessage}
+                onDeleteMessage={handleDeleteMessage}
                 onRefresh={() => refreshAllData()}
               />
             )}

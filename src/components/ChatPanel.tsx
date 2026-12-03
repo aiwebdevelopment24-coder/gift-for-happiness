@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { MessageCircle, RefreshCw, Send, Package, ShoppingBag } from 'lucide-react';
+import { MessageCircle, RefreshCw, Send, Package, ShoppingBag, Trash2 } from 'lucide-react';
 import type { MessageRow, Order, Product, Profile } from '../types';
 import { shortOrderCode } from '../lib/db';
+import { ConfirmDeleteModal } from './Modals';
 
 interface ChatPanelProps {
   currentUser: Profile;
@@ -18,6 +19,7 @@ interface ChatPanelProps {
     order_id?: string | null;
     text: string;
   }) => Promise<void>;
+  onDeleteMessage?: (message: MessageRow) => Promise<void>;
   onRefresh: () => Promise<void>;
 }
 
@@ -31,6 +33,7 @@ export function ChatPanel({
   initialProductId,
   initialOrderId,
   onSendMessage,
+  onDeleteMessage,
   onRefresh
 }: ChatPanelProps) {
   const isAdmin = currentUser.role === 'admin';
@@ -51,6 +54,8 @@ export function ChatPanel({
   const [attachedProductId, setAttachedProductId] = useState<string>(initialProductId || '');
   const [attachedOrderId, setAttachedOrderId] = useState<string>(initialOrderId || '');
   const [sending, setSending] = useState(false);
+  const [pendingDeleteMessage, setPendingDeleteMessage] = useState<MessageRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const activePartnerId = isAdmin ? selectedSellerId || sellers[0]?.id || '' : adminProfile?.id || '';
 
@@ -189,11 +194,28 @@ export function ChatPanel({
                           : 'bg-[#faf7f0] text-stone-900 rounded-bl-sm border border-[#e6dfd0]'
                       }`}
                     >
-                      <div className={`flex items-center justify-between gap-4 text-[10px] ${isMine ? 'text-white/90' : 'text-stone-600'}`}>
+                      <div className={`flex items-center justify-between gap-3 text-[10px] ${isMine ? 'text-white/90' : 'text-stone-600'}`}>
                         <span className="font-bold">
                           {isMine ? 'You' : sender?.name || (isAdmin ? 'Seller' : 'Admin')}
                         </span>
-                        <span className="tabular-nums">{new Date(msg.created_at).toLocaleString()}</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="tabular-nums">{new Date(msg.created_at).toLocaleString()}</span>
+                          {onDeleteMessage && (
+                            <button
+                              type="button"
+                              title="Delete this message"
+                              aria-label="Delete this message"
+                              onClick={() => setPendingDeleteMessage(msg)}
+                              className={`p-1 rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center ${
+                                isMine
+                                  ? 'text-white/80 hover:text-white hover:bg-white/20 active:bg-white/30'
+                                  : 'text-stone-400 hover:text-rose-700 hover:bg-rose-50 active:bg-rose-100'
+                              }`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       {(linkedProduct || linkedOrder) && (
                         <div className="flex flex-wrap gap-1.5 pt-0.5">
@@ -203,7 +225,7 @@ export function ChatPanel({
                                 isMine ? 'bg-white/20 text-white' : 'bg-white text-[#0d5c3f] border border-[#e6dfd0]'
                               }`}
                             >
-                              <Package className="w-3 h-3" /> {linkedProduct.title}
+                              <Package className="w-3.5 h-3.5" /> {linkedProduct.title}
                             </span>
                           )}
                           {linkedOrder && (
@@ -212,7 +234,7 @@ export function ChatPanel({
                                 isMine ? 'bg-white/20 text-white' : 'bg-white text-[#0d5c3f] border border-[#e6dfd0]'
                               }`}
                             >
-                              <ShoppingBag className="w-3 h-3" /> {shortOrderCode(linkedOrder.id)}
+                              <ShoppingBag className="w-3.5 h-3.5" /> {shortOrderCode(linkedOrder.id)}
                             </span>
                           )}
                         </div>
@@ -276,6 +298,35 @@ export function ChatPanel({
           </form>
         </div>
       </div>
+
+      {pendingDeleteMessage && (
+        <ConfirmDeleteModal
+          title="Permanently Delete Message"
+          itemLabel={`Message from ${
+            pendingDeleteMessage.sender_id === currentUser.id
+              ? 'You'
+              : profiles.find((p) => p.id === pendingDeleteMessage.sender_id)?.name ||
+                (isAdmin ? 'Seller' : 'Admin')
+          }: "${
+            pendingDeleteMessage.text.length > 90
+              ? pendingDeleteMessage.text.slice(0, 90) + '…'
+              : pendingDeleteMessage.text
+          }"`}
+          description="This will permanently delete this message from Supabase. Other messages in this conversation will remain untouched."
+          busy={deleting}
+          onCancel={() => setPendingDeleteMessage(null)}
+          onConfirm={async () => {
+            if (!onDeleteMessage) return;
+            setDeleting(true);
+            try {
+              await onDeleteMessage(pendingDeleteMessage);
+              setPendingDeleteMessage(null);
+            } finally {
+              setDeleting(false);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

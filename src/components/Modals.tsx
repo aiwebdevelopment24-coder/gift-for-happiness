@@ -27,6 +27,7 @@ import {
   computeOrderProfit,
   computeOrderTotal,
   convertDriveLinkToImageUrl,
+  getOrderProductNames,
   getOrderStatusBadgeClass,
   getOrderTrackingInfo,
   isGoogleDriveUrl,
@@ -374,6 +375,7 @@ export function OrderInspectionModal({
     resolveOrderFulfilmentStage(order, effectiveLiveInfo);
   const isTerminalNegative = order.status === 'Cancelled' || order.status === 'Returned';
   const displayStatusBadge = isTerminalNegative ? order.status : currentStage;
+  const itemSummaryText = getOrderProductNames(order, products).join(' — ');
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
@@ -472,15 +474,22 @@ export function OrderInspectionModal({
             ) : (
               order.items.map((item) => {
                 const prod = products.find((p) => p.id === item.product_id);
+                const qty = Math.max(1, Number(item.qty) || 1);
+                const unitPrice = Math.max(0, Number(item.price) || 0);
                 return (
                   <div key={item.id} className="p-3.5 flex items-center justify-between gap-3 text-sm bg-white">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Package className="w-4 h-4 text-[#c9a227] shrink-0" />
-                      <span className="font-semibold text-stone-900 truncate">
-                        {prod?.title || 'Product'} × {item.qty}
-                      </span>
+                      <div className="min-w-0">
+                        <span className="font-semibold text-stone-900 block truncate">
+                          {prod?.title || 'Product'} × {qty}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-stone-600 block">
+                          Unit selling price: ৳{unitPrice}
+                        </span>
+                      </div>
                     </div>
-                    <span className="font-mono tabular-nums font-bold text-stone-900 shrink-0">৳{item.price * item.qty}</span>
+                    <span className="font-mono tabular-nums font-bold text-stone-900 shrink-0">৳{unitPrice * qty}</span>
                   </div>
                 );
               })
@@ -497,6 +506,13 @@ export function OrderInspectionModal({
               </span>
             )}
           </div>
+
+          {itemSummaryText && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-[#faf7f0] border border-[#e6dfd0] text-xs text-stone-800">
+              <span className="font-bold text-stone-700">Parcel Items: </span>
+              <span className="font-semibold text-stone-900">{itemSummaryText}</span>
+            </div>
+          )}
 
           {isTerminalNegative && (
             <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold space-y-1">
@@ -549,15 +565,24 @@ export function OrderInspectionModal({
                     {item.bengali}
                   </p>
 
-                  {item.stage === 'Courier Booking' && consignmentId && (
+                  {item.stage === 'Courier Booking' && (
                     <div className="pl-6 pt-0.5 text-[11px] space-y-0.5">
-                      <p className="font-mono font-semibold text-stone-900">
-                        Consignment ID: {consignmentId}
-                      </p>
-                      {!courierEntered && (
-                        <p className="text-amber-900 font-medium">
-                          Status: Auto-booked ({rawCourierStatus || 'in_review'}) — tracking link will work once courier makes entry.
+                      {itemSummaryText && (
+                        <p className="font-semibold text-stone-800">
+                          Items: {itemSummaryText}
                         </p>
+                      )}
+                      {consignmentId && (
+                        <>
+                          <p className="font-mono font-semibold text-stone-900">
+                            Consignment ID: {consignmentId}
+                          </p>
+                          {!courierEntered && (
+                            <p className="text-amber-900 font-medium">
+                              Status: Auto-booked ({rawCourierStatus || 'in_review'}) — tracking link will work once courier makes entry.
+                            </p>
+                          )}
+                        </>
                       )}
                     </div>
                   )}
@@ -873,12 +898,14 @@ export function ProductEditorModal({
 
 export function EditOrderModal({
   order,
+  products = [],
   couriers,
   busy,
   onClose,
   onSave
 }: {
   order: Order;
+  products?: Product[];
   couriers: CourierOption[];
   busy: boolean;
   onClose: () => void;
@@ -889,6 +916,13 @@ export function EditOrderModal({
   const [customerAddress, setCustomerAddress] = useState(order.customerAddress);
   const [giftNote, setGiftNote] = useState(order.giftNote);
   const [riderPhone, setRiderPhone] = useState(order.riderPhone || '');
+  const [itemPrices, setItemPrices] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    for (const item of order.items) {
+      initial[item.id] = String(item.price);
+    }
+    return initial;
+  });
   const [subtotal, setSubtotal] = useState(String(order.subtotal));
   const [deliveryCharge, setDeliveryCharge] = useState(String(order.delivery_charge));
   const [advancePaid, setAdvancePaid] = useState(String(order.advancePaid));
@@ -896,18 +930,61 @@ export function EditOrderModal({
   const [trackingId, setTrackingId] = useState(order.tracking_id);
   const [status, setStatus] = useState<OrderStatus>(order.status);
 
-  const liveTotal = Math.max(0, (Number(subtotal) || 0) + (Number(deliveryCharge) || 0) - (Number(advancePaid) || 0));
+  const numericSubtotal = Math.max(0, Number(subtotal) || 0);
+  const liveTotal = Math.max(0, numericSubtotal + (Number(deliveryCharge) || 0) - (Number(advancePaid) || 0));
+
+  const resolvedItemsForPreview = order.items.map((item) => {
+    const raw = itemPrices[item.id];
+    const parsed = raw !== undefined && raw.trim() !== '' ? Math.max(0, Number(raw) || 0) : item.price;
+    return { ...item, price: parsed };
+  });
+
+  const liveProfit = computeOrderProfit(
+    { ...order, subtotal: numericSubtotal, items: resolvedItemsForPreview },
+    products
+  );
+
+  const handleSubtotalChange = (val: string) => {
+    setSubtotal(val);
+    if (order.items.length === 1) {
+      const single = order.items[0];
+      const nextSub = Math.max(0, Number(val) || 0);
+      const nextUnit = Math.round(nextSub / Math.max(1, Number(single.qty) || 1));
+      setItemPrices({ [single.id]: String(nextUnit) });
+    }
+  };
+
+  const handleItemUnitPriceChange = (itemId: string, val: string) => {
+    const nextMap = { ...itemPrices, [itemId]: val };
+    setItemPrices(nextMap);
+    const nextSub = order.items.reduce((sum, item) => {
+      const raw = item.id === itemId ? val : nextMap[item.id];
+      const unit = raw !== undefined && raw.trim() !== '' ? Math.max(0, Number(raw) || 0) : 0;
+      return sum + unit * Math.max(1, Number(item.qty) || 1);
+    }, 0);
+    setSubtotal(String(nextSub));
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const updatedItems = order.items.map((item) => {
+      if (order.items.length === 1) {
+        const nextUnit = Math.max(0, Math.round(numericSubtotal / Math.max(1, Number(item.qty) || 1)));
+        return { ...item, price: nextUnit };
+      }
+      const raw = itemPrices[item.id];
+      const parsed = raw !== undefined && raw.trim() !== '' ? Math.max(0, Number(raw) || 0) : item.price;
+      return { ...item, price: parsed };
+    });
     await onSave({
       ...order,
+      items: updatedItems,
       customerName: customerName.trim(),
       customerPhone: customerPhone.trim(),
       customerAddress: customerAddress.trim(),
       giftNote: giftNote.trim(),
       riderPhone: riderPhone.trim() || undefined,
-      subtotal: Math.max(0, Number(subtotal) || 0),
+      subtotal: numericSubtotal,
       delivery_charge: Math.max(0, Number(deliveryCharge) || 0),
       advancePaid: Math.max(0, Number(advancePaid) || 0),
       total: liveTotal,
@@ -961,6 +1038,32 @@ export function EditOrderModal({
             />
           </div>
 
+          {order.items.length > 0 && (
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-stone-700">Order Items (Unit Selling Price ৳)</label>
+              <div className="divide-y divide-[#ece5d5] border border-[#e6dfd0] rounded-2xl overflow-hidden bg-[#faf7f0]">
+                {order.items.map((item) => {
+                  const prod = products.find((p) => p.id === item.product_id);
+                  const qty = Math.max(1, Number(item.qty) || 1);
+                  return (
+                    <div key={item.id} className="p-2.5 flex items-center justify-between gap-3 text-xs">
+                      <span className="font-semibold text-stone-900 truncate flex-1">
+                        {prod?.title || 'Product'} × {qty}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={itemPrices[item.id] ?? String(item.price)}
+                        onChange={(e) => handleItemUnitPriceChange(item.id, e.target.value)}
+                        className="w-28 px-2.5 py-1.5 bg-white border border-[#dfd7c5] rounded-lg text-sm font-mono tabular-nums text-right"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-stone-700 mb-1">Selling Price (৳)</label>
@@ -968,7 +1071,7 @@ export function EditOrderModal({
                 type="number"
                 min={0}
                 value={subtotal}
-                onChange={(e) => setSubtotal(e.target.value)}
+                onChange={(e) => handleSubtotalChange(e.target.value)}
                 className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
               />
             </div>
@@ -994,9 +1097,17 @@ export function EditOrderModal({
             </div>
           </div>
 
-          <div className="p-3 rounded-xl bg-[#faf7f0] border border-[#e6dfd0] flex justify-between items-center text-xs font-mono tabular-nums">
-            <span className="text-stone-600">Computed Total / COD:</span>
-            <span className="font-bold text-base text-[#0d5c3f]">৳{liveTotal}</span>
+          <div className="p-3 rounded-xl bg-[#faf7f0] border border-[#e6dfd0] space-y-1 text-xs font-mono tabular-nums">
+            <div className="flex justify-between items-center">
+              <span className="text-stone-600 font-sans">Computed Total / COD:</span>
+              <span className="font-bold text-base text-[#0d5c3f]">৳{liveTotal}</span>
+            </div>
+            {products.length > 0 && (
+              <div className="flex justify-between items-center">
+                <span className="text-stone-600 font-sans">Seller Profit:</span>
+                <span className="font-bold text-[#083b28]">৳{liveProfit}</span>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -1169,7 +1280,9 @@ export function AdminCreateOrderModal({
     .map((prod) => {
       const draft = selectedItems[prod.id];
       const qtyNum = Math.max(1, Number(draft.qty) || 1);
-      const unitPrice = Math.max(0, Number(draft.sellingPrice) || prod.mrp || 0);
+      const rawPrice = String(draft.sellingPrice ?? '').trim();
+      const parsedPrice = rawPrice === '' ? 0 : Number(rawPrice);
+      const unitPrice = Math.max(0, Number.isFinite(parsedPrice) ? parsedPrice : 0);
       const lineSubtotal = unitPrice * qtyNum;
       const lineProfit = Math.max(0, (unitPrice - prod.price) * qtyNum);
       return { prod, qty: qtyNum, unitPrice, lineSubtotal, lineProfit };
@@ -1247,8 +1360,10 @@ export function AdminCreateOrderModal({
                   const draft = selectedItems[p.id];
                   const isSelected = Boolean(draft);
                   const itemQty = isSelected ? Math.max(1, Number(draft.qty) || 1) : 1;
+                  const rawPrice = isSelected ? String(draft.sellingPrice ?? '').trim() : '';
+                  const parsedPrice = isSelected ? (rawPrice === '' ? 0 : Number(rawPrice)) : p.mrp;
                   const itemPrice = isSelected
-                    ? Math.max(0, Number(draft.sellingPrice) || p.mrp || 0)
+                    ? Math.max(0, Number.isFinite(parsedPrice) ? parsedPrice : 0)
                     : p.mrp;
                   const lineSubtotal = itemPrice * itemQty;
 

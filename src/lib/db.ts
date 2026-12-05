@@ -222,7 +222,11 @@ export function computeOrderProfit(order: Order, products: Product[]): number {
   return order.items.reduce((sum, item) => {
     const product = products.find((p) => p.id === item.product_id);
     if (!product) return sum;
-    const sellingPrice = Number(item.price) || Number(product.mrp) || 0;
+    const rawPrice = Number(item.price);
+    const sellingPrice =
+      item.price !== null && item.price !== undefined && Number.isFinite(rawPrice)
+        ? Math.max(0, rawPrice)
+        : Number(product.mrp) || 0;
     const resellerPrice = Number(product.price) || 0;
     const qty = Math.max(1, Number(item.qty) || 1);
     return sum + Math.max(0, (sellingPrice - resellerPrice) * qty);
@@ -316,8 +320,14 @@ export function getOrderProductNames(order: Order, products: Product[]): string[
     const prod = products.find((p) => p.id === item.product_id);
     const title = prod?.title || 'Product';
     const qty = Math.max(1, Number(item.qty) || 1);
-    return qty > 1 ? `${title} × ${qty}` : title;
+    return `${title} × ${qty}`;
   });
+}
+
+export function formatOrderItemsCourierNote(order: Order, products: Product[]): string {
+  const itemsPart = getOrderProductNames(order, products).join(' — ');
+  const giftNote = (order.giftNote || '').trim();
+  return [itemsPart, giftNote].filter(Boolean).join(' — ');
 }
 
 // Verified Steadfast numeric consignment_id mapping for existing orders stored before #cid|code encoding
@@ -553,7 +563,15 @@ function normalizeOrder(row: any, allItems: OrderItem[]): Order {
   const items = allItems.filter((item) => item.order_id === String(row.id));
   const parsedAddr = parseOrderAddress(row.address);
   const advancePaid = parseAdvancePaid(row.payment_method);
-  const subtotal = Number(row.subtotal) || items.reduce((s, i) => s + Number(i.price || 0) * Math.max(1, Number(i.qty || 1)), 0);
+  const itemsSubtotal = items.reduce(
+    (s, i) => s + Number(i.price || 0) * Math.max(1, Number(i.qty || 1)),
+    0
+  );
+  const rawSubtotal = Number(row.subtotal);
+  const subtotal =
+    row.subtotal !== null && row.subtotal !== undefined && Number.isFinite(rawSubtotal)
+      ? Math.max(0, rawSubtotal)
+      : itemsSubtotal;
   const delivery_charge = Number(row.delivery_charge) || 0;
   const total = Math.max(0, subtotal + delivery_charge - advancePaid);
 
@@ -1112,7 +1130,15 @@ export async function createOrderWithItemsInDb(
 
   const normalizedItems = input.items.map((item) => {
     const qty = Math.max(1, Number(item.qty) || 1);
-    const sellingPrice = Math.max(0, Number(item.sellingPrice) || Number(item.product.mrp) || 0);
+    const rawSellingPrice = Number(item.sellingPrice);
+    const sellingPrice = Math.max(
+      0,
+      item.sellingPrice !== undefined &&
+        item.sellingPrice !== null &&
+        Number.isFinite(rawSellingPrice)
+        ? rawSellingPrice
+        : Number(item.product.mrp) || 0
+    );
     return {
       product: item.product,
       qty,
@@ -1291,15 +1317,62 @@ export async function updateOrderWithWalletSync(
 
   if (ordErr) throw ordErr;
 
-  // Keep single-item price in sync if subtotal was edited
-  if (updatedOrder.items.length === 1 && subtotal !== previousOrder.subtotal) {
+  // Keep order_items prices in sync when item prices or subtotal were edited
+  const itemsChangedDirectly = updatedOrder.items.some((item) => {
+    const prev = previousOrder.items.find((p) => p.id === item.id);
+    return prev && Number(prev.price) !== Number(item.price);
+  });
+
+  if (itemsChangedDirectly) {
+    const nextItems: OrderItem[] = [];
+    for (const item of updatedOrder.items) {
+      const prev = previousOrder.items.find((p) => p.id === item.id);
+      const nextPrice = Math.max(0, Number(item.price) || 0);
+      if (!prev || Number(prev.price) !== nextPrice) {
+        const { error: itemUpdErr } = await client
+          .from('order_items')
+          .update({ price: nextPrice })
+          .eq('id', item.id);
+        if (itemUpdErr) throw itemUpdErr;
+      }
+      nextItems.push({ ...item, price: nextPrice });
+    }
+    updatedOrder = { ...updatedOrder, items: nextItems };
+  } else if (updatedOrder.items.length === 1) {
     const singleItem = updatedOrder.items[0];
-    const newUnitPrice = Math.round(subtotal / Math.max(1, singleItem.qty));
-    await client.from('order_items').update({ price: newUnitPrice }).eq('id', singleItem.id);
-    updatedOrder = {
-      ...updatedOrder,
-      items: [{ ...singleItem, price: newUnitPrice }]
-    };
+    const newUnitPrice = Math.max(0, Math.round(subtotal / Math.max(1, singleItem.qty)));
+    if (Number(singleItem.price) !== newUnitPrice) {
+      const { error: itemUpdErr } = await client
+        .from('order_items')
+        .update({ price: newUnitPrice })
+        .eq('id', singleItem.id);
+      if (itemUpdErr) throw itemUpdErr;
+      updatedOrder = {
+        ...updatedOrder,
+        items: [{ ...singleItem, price: newUnitPrice }]
+      };
+    }
+  } else if (updatedOrder.items.length > 1 && subtotal !== previousOrder.subtotal) {
+    const oldSum = updatedOrder.items.reduce(
+      (sum, it) => sum + Math.max(0, Number(it.price) || 0) * Math.max(1, Number(it.qty) || 1),
+      0
+    );
+    const scale = oldSum > 0 ? subtotal / oldSum : 1;
+    const nextItems: OrderItem[] = updatedOrder.items.map((item) => ({
+      ...item,
+      price:
+        oldSum > 0
+          ? Math.max(0, Math.round((Number(item.price) || 0) * scale))
+          : Math.max(0, Math.round(subtotal / Math.max(1, updatedOrder.items.reduce((q, x) => q + Math.max(1, Number(x.qty) || 1), 0))))
+    }));
+    for (const item of nextItems) {
+      const { error: itemUpdErr } = await client
+        .from('order_items')
+        .update({ price: item.price })
+        .eq('id', item.id);
+      if (itemUpdErr) throw itemUpdErr;
+    }
+    updatedOrder = { ...updatedOrder, items: nextItems };
   }
 
   // Reconcile seller wallet if status or profit changed

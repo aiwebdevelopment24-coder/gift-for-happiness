@@ -53,6 +53,7 @@ import {
   fetchAllAppData,
   fetchProfileById,
   fetchSitePublicConfig,
+  formatOrderItemsCourierNote,
   generateUuid,
   getOrderProductNames,
   getOrderProfitOwnerId,
@@ -884,7 +885,12 @@ export default function App() {
       .map((product) => {
         const draft = selectedOrderItems[product.id];
         const qty = Math.max(1, Number(draft.qty) || 1);
-        const sellingPrice = Math.max(0, Number(draft.sellingPrice) || product.mrp);
+        const rawPrice = String(draft.sellingPrice ?? '').trim();
+        const parsedPrice = rawPrice === '' ? Number(product.mrp) || 0 : Number(rawPrice);
+        const sellingPrice = Math.max(
+          0,
+          Number.isFinite(parsedPrice) ? parsedPrice : Number(product.mrp) || 0
+        );
         return { product, qty, sellingPrice };
       });
     if (selectedEntries.length === 0) {
@@ -914,11 +920,7 @@ export default function App() {
         customerAddress: orderCustomerAddress,
         profitOwnerId: currentUser.id
       });
-      const productNote = selectedEntries
-        .map((entry) =>
-          entry.qty > 1 ? `${entry.product.title} × ${entry.qty}` : entry.product.title
-        )
-        .join(', ');
+      const productNote = formatOrderItemsCourierNote(created, products);
       const booking = await bookOrderWithCourier(created, {
         silent: true,
         productNote
@@ -1147,10 +1149,7 @@ export default function App() {
     }
 
     const noteText =
-      options?.productNote ||
-      [getOrderProductNames(order, products).join(', '), order.giftNote || '']
-        .filter(Boolean)
-        .join(' — ');
+      options?.productNote || formatOrderItemsCourierNote(order, products);
 
     try {
       const res = await fetch('/api/create-consignment', {
@@ -2129,8 +2128,10 @@ export default function App() {
                           const draft = selectedOrderItems[p.id];
                           const isSelected = Boolean(draft);
                           const itemQty = isSelected ? Math.max(1, Number(draft.qty) || 1) : 1;
+                          const rawPrice = isSelected ? String(draft.sellingPrice ?? '').trim() : '';
+                          const parsedPrice = isSelected ? (rawPrice === '' ? 0 : Number(rawPrice)) : p.mrp;
                           const itemPrice = isSelected
-                            ? Math.max(0, Number(draft.sellingPrice) || p.mrp || 0)
+                            ? Math.max(0, Number.isFinite(parsedPrice) ? parsedPrice : 0)
                             : p.mrp;
                           const lineSubtotal = itemPrice * itemQty;
 
@@ -2268,7 +2269,9 @@ export default function App() {
                         .map((prod) => {
                           const draft = selectedOrderItems[prod.id];
                           const qty = Math.max(1, Number(draft.qty) || 1);
-                          const unitPrice = Math.max(0, Number(draft.sellingPrice) || prod.mrp || 0);
+                          const rawPrice = String(draft.sellingPrice ?? '').trim();
+                          const parsedPrice = rawPrice === '' ? 0 : Number(rawPrice);
+                          const unitPrice = Math.max(0, Number.isFinite(parsedPrice) ? parsedPrice : 0);
                           const lineSubtotal = unitPrice * qty;
                           const lineProfit = Math.max(0, (unitPrice - prod.price) * qty);
                           return { prod, qty, unitPrice, lineSubtotal, lineProfit };
@@ -4375,10 +4378,14 @@ export default function App() {
               .map((entry) => {
                 const product = products.find((p) => p.id === entry.productId);
                 if (!product) return null;
+                const rawPrice = Number(entry.sellingPrice);
                 return {
                   product,
                   qty: Math.max(1, Number(entry.qty) || 1),
-                  sellingPrice: Math.max(0, Number(entry.sellingPrice) || product.mrp)
+                  sellingPrice: Math.max(
+                    0,
+                    Number.isFinite(rawPrice) ? rawPrice : Number(product.mrp) || 0
+                  )
                 };
               })
               .filter(
@@ -4409,14 +4416,9 @@ export default function App() {
               });
               let bookingResult: { booked: boolean; updatedOrder: Order; message: string } | null = null;
               if (!(created.tracking_id || '').trim()) {
-                const itemsNote = resolvedItems
-                  .map((entry) =>
-                    entry.qty > 1 ? `${entry.product.title} × ${entry.qty}` : entry.product.title
-                  )
-                  .join(', ');
                 bookingResult = await bookOrderWithCourier(created, {
                   silent: true,
-                  productNote: [itemsNote, payload.giftNote].filter(Boolean).join(' — ')
+                  productNote: formatOrderItemsCourierNote(created, products)
                 });
               }
               const finalOrder = bookingResult?.updatedOrder || created;
@@ -4449,6 +4451,7 @@ export default function App() {
       {editOrderModal && isAdmin && (
         <EditOrderModal
           order={editOrderModal}
+          products={products}
           couriers={couriers}
           busy={busy}
           onClose={() => setEditOrderModal(null)}

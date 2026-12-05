@@ -9,14 +9,13 @@ import steadfastBalanceHandler from './api/steadfast-balance';
 import generateCaptionHandler from './api/generate-caption';
 import trackCourierHandler from './api/track-courier';
 import autofillBookingHandler from './api/autofill-booking';
-import ogHandler from './api/og';
-import siteLogoHandler from './api/site-logo';
-import {
+import ogHandler, {
   buildLiveOgMeta,
   CRAWLER_USER_AGENT_REGEX,
   injectOgMetaIntoHtml,
   readAppHtmlTemplate
-} from './api/_og-shared';
+} from './api/og';
+import siteLogoHandler from './api/site-logo';
 
 dotenv.config();
 

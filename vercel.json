@@ -1,12 +1,4 @@
 {
-  "functions": {
-    "api/og.ts": {
-      "includeFiles": "{dist/index.html,index.html}"
-    },
-    "api/site-logo.ts": {
-      "includeFiles": "{public/favicon.svg,dist/favicon.svg}"
-    }
-  },
   "rewrites": [
     {
       "source": "/",

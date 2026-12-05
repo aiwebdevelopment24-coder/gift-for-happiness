@@ -1094,9 +1094,11 @@ export function AdminCreateOrderModal({
   onClose: () => void;
   onCreate: (payload: {
     sellerId: string;
-    productId: string;
-    qty: number;
-    sellingPrice: number;
+    items: Array<{
+      productId: string;
+      qty: number;
+      sellingPrice: number;
+    }>;
     deliveryCharge: number;
     advancePaid: number;
     courier: string;
@@ -1107,39 +1109,91 @@ export function AdminCreateOrderModal({
     giftNote: string;
   }) => Promise<void>;
 }) {
-  const firstProduct = products[0];
   const firstCourier = couriers[0];
   const [sellerId, setSellerId] = useState(sellers[0]?.id || '');
-  const [productId, setProductId] = useState(firstProduct?.id || '');
-  const [qty, setQty] = useState('1');
-  const [sellingPrice, setSellingPrice] = useState(String(firstProduct?.mrp || 0));
+  const [selectedItems, setSelectedItems] = useState<
+    Record<string, { qty: string; sellingPrice: string }>
+  >({});
   const [zone, setZone] = useState<'inside' | 'outside'>('inside');
   const [advancePaid, setAdvancePaid] = useState('0');
   const [courierName, setCourierName] = useState(
     couriers.find((c) => c.name.toLowerCase().includes('steadfast'))?.name || firstCourier?.name || 'Steadfast'
   );
-  const [trackingId, setTrackingId] = useState(
-    ''
-  );
+  const [trackingId, setTrackingId] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
   const [giftNote, setGiftNote] = useState('');
 
+  const toggleProduct = (product: Product) => {
+    setSelectedItems((prev) => {
+      if (prev[product.id]) {
+        const next = { ...prev };
+        delete next[product.id];
+        return next;
+      }
+      return {
+        ...prev,
+        [product.id]: {
+          qty: '1',
+          sellingPrice: String(product.mrp)
+        }
+      };
+    });
+  };
+
+  const updateItemQty = (productId: string, qtyValue: string) => {
+    setSelectedItems((prev) => {
+      const existing = prev[productId];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [productId]: { ...existing, qty: qtyValue }
+      };
+    });
+  };
+
+  const updateItemPrice = (productId: string, priceValue: string) => {
+    setSelectedItems((prev) => {
+      const existing = prev[productId];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [productId]: { ...existing, sellingPrice: priceValue }
+      };
+    });
+  };
+
+  const selectedEntries = products
+    .filter((p) => Boolean(selectedItems[p.id]))
+    .map((prod) => {
+      const draft = selectedItems[prod.id];
+      const qtyNum = Math.max(1, Number(draft.qty) || 1);
+      const unitPrice = Math.max(0, Number(draft.sellingPrice) || prod.mrp || 0);
+      const lineSubtotal = unitPrice * qtyNum;
+      const lineProfit = Math.max(0, (unitPrice - prod.price) * qtyNum);
+      return { prod, qty: qtyNum, unitPrice, lineSubtotal, lineProfit };
+    });
+
   const deliveryCharge = zone === 'inside' ? siteContent.insideDhakaCost : siteContent.outsideDhakaCost;
-  const subtotal = (Number(sellingPrice) || 0) * Math.max(1, Number(qty) || 1);
-  const liveTotal = Math.max(0, subtotal + deliveryCharge - (Number(advancePaid) || 0));
+  const subtotal = selectedEntries.reduce((sum, entry) => sum + entry.lineSubtotal, 0);
+  const totalQty = selectedEntries.reduce((sum, entry) => sum + entry.qty, 0);
+  const adv = Math.max(0, Number(advancePaid) || 0);
+  const liveTotal = Math.max(0, subtotal + deliveryCharge - adv);
+  const estProfit = selectedEntries.reduce((sum, entry) => sum + entry.lineProfit, 0);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!productId) return;
+    if (selectedEntries.length === 0) return;
     await onCreate({
       sellerId,
-      productId,
-      qty: Math.max(1, Number(qty) || 1),
-      sellingPrice: Math.max(0, Number(sellingPrice) || 0),
+      items: selectedEntries.map((entry) => ({
+        productId: entry.prod.id,
+        qty: entry.qty,
+        sellingPrice: entry.unitPrice
+      })),
       deliveryCharge,
-      advancePaid: Math.max(0, Number(advancePaid) || 0),
+      advancePaid: adv,
       courier: courierName,
       trackingId: trackingId.trim(),
       customerName: customerName.trim(),
@@ -1165,36 +1219,103 @@ export function AdminCreateOrderModal({
           </p>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">Assign to Seller</label>
-                <select
-                  value={sellerId}
-                  onChange={(e) => setSellerId(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
-                >
-                  <option value="">Unassigned (Admin)</option>
-                  {sellers.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name} ({s.shop_name || s.email})</option>
-                  ))}
-                </select>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Assign to Seller</label>
+              <select
+                value={sellerId}
+                onChange={(e) => setSellerId(e.target.value)}
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
+              >
+                <option value="">Unassigned (Admin)</option>
+                {sellers.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name} ({s.shop_name || s.email})</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label className="block text-xs font-semibold text-stone-700">
+                  Products (tick one or more)
+                </label>
+                <span className="text-[11px] font-semibold text-[#0d5c3f]">
+                  {selectedEntries.length} selected
+                </span>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">Product</label>
-                <select
-                  value={productId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    setProductId(nextId);
-                    const p = products.find((item) => item.id === nextId);
-                    if (p) setSellingPrice(String(p.mrp));
-                  }}
-                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
-                >
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>{p.title} (MRP ৳{p.mrp})</option>
-                  ))}
-                </select>
+              <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                {products.map((p) => {
+                  const draft = selectedItems[p.id];
+                  const isSelected = Boolean(draft);
+                  const itemQty = isSelected ? Math.max(1, Number(draft.qty) || 1) : 1;
+                  const itemPrice = isSelected
+                    ? Math.max(0, Number(draft.sellingPrice) || p.mrp || 0)
+                    : p.mrp;
+                  const lineSubtotal = itemPrice * itemQty;
+
+                  return (
+                    <div
+                      key={p.id}
+                      className={`rounded-xl border transition-colors ${
+                        isSelected
+                          ? 'bg-emerald-50/60 border-[#0d5c3f]'
+                          : 'bg-[#faf7f0] border-[#dfd7c5] hover:border-[#0d5c3f]/50'
+                      }`}
+                    >
+                      <label className="flex items-start gap-3 p-3 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleProduct(p)}
+                          className="mt-0.5 w-4 h-4 accent-[#0d5c3f] rounded cursor-pointer shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <span className="text-sm font-semibold text-stone-900 block leading-snug">
+                            {p.title}
+                          </span>
+                          <span className="text-[11px] text-stone-600 font-mono tabular-nums block mt-0.5">
+                            Reseller ৳{p.price} / MRP ৳{p.mrp}
+                          </span>
+                        </div>
+                        {isSelected && (
+                          <span className="text-xs font-bold font-mono tabular-nums text-[#0d5c3f] shrink-0">
+                            ৳{lineSubtotal}
+                          </span>
+                        )}
+                      </label>
+
+                      {isSelected && (
+                        <div className="px-3 pb-3 pt-2 border-t border-[#dfd7c5]/80 grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-stone-700 mb-1">
+                              Qty
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              required
+                              value={draft.qty}
+                              onChange={(e) => updateItemQty(p.id, e.target.value)}
+                              className="w-full px-3 py-2 bg-white border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-stone-700 mb-1">
+                              Unit Selling Price (৳)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              required
+                              value={draft.sellingPrice}
+                              onChange={(e) => updateItemPrice(p.id, e.target.value)}
+                              className="w-full px-3 py-2 bg-white border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -1232,28 +1353,17 @@ export function AdminCreateOrderModal({
               />
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">Unit Price (৳)</label>
-                <input
-                  type="number"
-                  min={0}
-                  required
-                  value={sellingPrice}
-                  onChange={(e) => setSellingPrice(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">Qty</label>
-                <input
-                  type="number"
-                  min={1}
-                  required
-                  value={qty}
-                  onChange={(e) => setQty(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
-                />
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Delivery Zone</label>
+                <select
+                  value={zone}
+                  onChange={(e) => setZone(e.target.value as 'inside' | 'outside')}
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
+                >
+                  <option value="inside">Inside Dhaka (৳{siteContent.insideDhakaCost})</option>
+                  <option value="outside">Outside Dhaka (৳{siteContent.outsideDhakaCost})</option>
+                </select>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-stone-700 mb-1">Advance (৳)</label>
@@ -1267,18 +1377,7 @@ export function AdminCreateOrderModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">Delivery Zone</label>
-                <select
-                  value={zone}
-                  onChange={(e) => setZone(e.target.value as 'inside' | 'outside')}
-                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
-                >
-                  <option value="inside">Inside Dhaka (৳{siteContent.insideDhakaCost})</option>
-                  <option value="outside">Outside Dhaka (৳{siteContent.outsideDhakaCost})</option>
-                </select>
-              </div>
+            <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-stone-700 mb-1">Courier</label>
                 <select
@@ -1317,14 +1416,50 @@ export function AdminCreateOrderModal({
               />
             </div>
 
-            <div className="p-3 rounded-xl bg-[#faf7f0] border border-[#e6dfd0] flex justify-between items-center text-xs font-mono tabular-nums">
-              <span className="text-stone-600">Total / COD:</span>
-              <span className="font-bold text-base text-[#0d5c3f]">৳{liveTotal}</span>
+            <div className="p-4 rounded-2xl bg-[#faf7f0] border border-[#e5d39b] space-y-1.5 text-xs font-mono tabular-nums">
+              {selectedEntries.length === 0 ? (
+                <p className="text-stone-600 font-sans">
+                  Tick at least one product above to calculate order totals.
+                </p>
+              ) : (
+                selectedEntries.map((entry) => (
+                  <div key={entry.prod.id} className="flex justify-between gap-2 text-stone-700">
+                    <span className="font-sans truncate">
+                      {entry.prod.title} ({entry.qty} × ৳{entry.unitPrice})
+                    </span>
+                    <span className="font-semibold text-stone-900 shrink-0">৳{entry.lineSubtotal}</span>
+                  </div>
+                ))
+              )}
+              <div className={`flex justify-between ${selectedEntries.length > 0 ? 'pt-1.5 border-t border-[#e5d39b]/60' : ''}`}>
+                <span className="text-stone-600 font-sans">
+                  Subtotal ({selectedEntries.length} {selectedEntries.length === 1 ? 'product' : 'products'}, {totalQty} qty):
+                </span>
+                <span className="font-semibold text-stone-900">৳{subtotal}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-600 font-sans">Delivery Charge:</span>
+                <span className="font-semibold text-stone-900">৳{deliveryCharge}</span>
+              </div>
+              {adv > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-stone-600 font-sans">Advance Paid:</span>
+                  <span className="font-semibold text-stone-900">-৳{adv}</span>
+                </div>
+              )}
+              <div className="flex justify-between pt-2 border-t border-[#e5d39b] text-sm">
+                <span className="font-bold font-sans text-[#0d5c3f]">Total / COD:</span>
+                <span className="font-bold text-[#0d5c3f]">৳{liveTotal}</span>
+              </div>
+              <div className="flex justify-between text-[#083b28] font-bold">
+                <span className="font-sans">Estimated Profit:</span>
+                <span>৳{estProfit}</span>
+              </div>
             </div>
 
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || selectedEntries.length === 0}
               className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md"
             >
               {busy ? 'Creating...' : 'Create Order'}

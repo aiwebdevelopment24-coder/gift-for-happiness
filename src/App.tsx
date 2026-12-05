@@ -40,7 +40,7 @@ import {
   computeOrderTotal,
   computeSellerPendingHold,
   computeSellerTotalWithdrawn,
-  createOrderWithItemInDb,
+  createOrderWithItemsInDb,
   createProductInDb,
   createWithdrawalInDb,
   deleteMessageInDb,
@@ -243,10 +243,10 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
 
-  // Seller: Manual Order form (essential fields only)
-  const [orderProductId, setOrderProductId] = useState('');
-  const [orderSellingPrice, setOrderSellingPrice] = useState('');
-  const [orderQty, setOrderQty] = useState('1');
+  // Seller: Manual Order form (multi-select products + essential fields)
+  const [selectedOrderItems, setSelectedOrderItems] = useState<
+    Record<string, { qty: string; sellingPrice: string }>
+  >({});
   const [orderCustomerName, setOrderCustomerName] = useState('');
   const [orderCustomerPhone, setOrderCustomerPhone] = useState('');
   const [orderCustomerAddress, setOrderCustomerAddress] = useState('');
@@ -376,13 +376,19 @@ export default function App() {
       setCouriers(data.couriers);
       setTestDataRegistry(data.testDataRegistry);
 
-      if (data.products.length > 0) {
-        setOrderProductId((prev) => {
-          if (prev && data.products.some((p) => p.id === prev)) return prev;
-          setOrderSellingPrice(String(data.products[0].mrp));
-          return data.products[0].id;
-        });
-      }
+      setSelectedOrderItems((prev) => {
+        const validIds = new Set(data.products.map((p) => p.id));
+        const next: Record<string, { qty: string; sellingPrice: string }> = {};
+        let changed = false;
+        for (const [pid, draft] of Object.entries(prev)) {
+          if (validIds.has(pid)) {
+            next[pid] = draft;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
 
       const targetId = activeUserId || currentUser?.id;
       if (targetId) {
@@ -829,21 +835,65 @@ export default function App() {
     setAuthNotice(null);
   };
 
+  const toggleManualOrderProduct = useCallback((product: Product) => {
+    setSelectedOrderItems((prev) => {
+      if (prev[product.id]) {
+        const next = { ...prev };
+        delete next[product.id];
+        return next;
+      }
+      return {
+        ...prev,
+        [product.id]: {
+          qty: '1',
+          sellingPrice: String(product.mrp)
+        }
+      };
+    });
+  }, []);
+
+  const updateManualOrderItemQty = useCallback((productId: string, qty: string) => {
+    setSelectedOrderItems((prev) => {
+      const existing = prev[productId];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [productId]: { ...existing, qty }
+      };
+    });
+  }, []);
+
+  const updateManualOrderItemPrice = useCallback((productId: string, sellingPrice: string) => {
+    setSelectedOrderItems((prev) => {
+      const existing = prev[productId];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [productId]: { ...existing, sellingPrice }
+      };
+    });
+  }, []);
+
   // Seller: Submit Manual Order
   const handleSellerPlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     const client = getSupabaseClient();
     if (!client || !currentUser || !isApprovedSeller) return;
-    const product = products.find((p) => p.id === orderProductId);
-    if (!product) {
-      showToast('Select a product first.');
+    const selectedEntries = products
+      .filter((p) => Boolean(selectedOrderItems[p.id]))
+      .map((product) => {
+        const draft = selectedOrderItems[product.id];
+        const qty = Math.max(1, Number(draft.qty) || 1);
+        const sellingPrice = Math.max(0, Number(draft.sellingPrice) || product.mrp);
+        return { product, qty, sellingPrice };
+      });
+    if (selectedEntries.length === 0) {
+      showToast('Select at least one product first.');
       return;
     }
 
     const deliveryCharge =
       orderZone === 'inside' ? siteContent.insideDhakaCost : siteContent.outsideDhakaCost;
-    const sellingPrice = Math.max(0, Number(orderSellingPrice) || product.mrp);
-    const qty = Math.max(1, Number(orderQty) || 1);
     const advancePaid = Math.max(0, Number(orderAdvancePaid) || 0);
 
     setBusy(true);
@@ -852,11 +902,9 @@ export default function App() {
         couriers.find((c) => c.id === siteSettings.defaultCourierId)?.name ||
         couriers.find((c) => c.name.toLowerCase().includes('steadfast'))?.name ||
         'Steadfast';
-      const created = await createOrderWithItemInDb(client, {
+      const created = await createOrderWithItemsInDb(client, {
         buyer_id: currentUser.id,
-        product,
-        qty,
-        sellingPrice,
+        items: selectedEntries,
         deliveryCharge,
         advancePaid,
         courier: selectedCourier,
@@ -866,9 +914,14 @@ export default function App() {
         customerAddress: orderCustomerAddress,
         profitOwnerId: currentUser.id
       });
+      const productNote = selectedEntries
+        .map((entry) =>
+          entry.qty > 1 ? `${entry.product.title} × ${entry.qty}` : entry.product.title
+        )
+        .join(', ');
       const booking = await bookOrderWithCourier(created, {
         silent: true,
-        productNote: product.title
+        productNote
       });
       const finalOrder = booking.updatedOrder;
       setOrders((prev) => {
@@ -877,10 +930,10 @@ export default function App() {
           ? prev.map((o) => (o.id === finalOrder.id ? finalOrder : o))
           : [finalOrder, ...prev];
       });
+      setSelectedOrderItems({});
       setOrderCustomerName('');
       setOrderCustomerPhone('');
       setOrderCustomerAddress('');
-      setOrderQty('1');
       setOrderAdvancePaid('0');
       setSellerTab('orders');
       setInspectedOrder(finalOrder);
@@ -1095,10 +1148,7 @@ export default function App() {
 
     const noteText =
       options?.productNote ||
-      [
-        ...(order.items || []).map((i) => products.find((p) => p.id === i.product_id)?.title || '').filter(Boolean),
-        order.giftNote || ''
-      ]
+      [getOrderProductNames(order, products).join(', '), order.giftNote || '']
         .filter(Boolean)
         .join(' — ');
 
@@ -2022,8 +2072,12 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setOrderProductId(product.id);
-                                    setOrderSellingPrice(String(product.mrp));
+                                    setSelectedOrderItems({
+                                      [product.id]: {
+                                        qty: '1',
+                                        sellingPrice: String(product.mrp)
+                                      }
+                                    });
                                     setSellerTab('order-entry');
                                   }}
                                   className="flex-1 py-2 px-3 rounded-xl bg-[#0d5c3f] hover:bg-[#09442e] text-white text-xs font-semibold cursor-pointer"
@@ -2062,49 +2116,89 @@ export default function App() {
                 ) : (
                   <form onSubmit={handleSellerPlaceOrder} className="space-y-4">
                     <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Product</label>
-                      <select
-                        required
-                        value={orderProductId}
-                        onChange={(e) => {
-                          const nextId = e.target.value;
-                          setOrderProductId(nextId);
-                          const p = products.find((item) => item.id === nextId);
-                          if (p) setOrderSellingPrice(String(p.mrp));
-                        }}
-                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
-                      >
-                        <option value="">Choose a product...</option>
-                        {products.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.title} (Reseller ৳{p.price} / MRP ৳{p.mrp})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <label className="block text-xs font-semibold text-stone-700">
+                          Products (tick one or more)
+                        </label>
+                        <span className="text-[11px] font-semibold text-[#0d5c3f]">
+                          {products.filter((p) => Boolean(selectedOrderItems[p.id])).length} selected
+                        </span>
+                      </div>
+                      <div className="space-y-2 max-h-80 overflow-y-auto pr-0.5">
+                        {products.map((p) => {
+                          const draft = selectedOrderItems[p.id];
+                          const isSelected = Boolean(draft);
+                          const itemQty = isSelected ? Math.max(1, Number(draft.qty) || 1) : 1;
+                          const itemPrice = isSelected
+                            ? Math.max(0, Number(draft.sellingPrice) || p.mrp || 0)
+                            : p.mrp;
+                          const lineSubtotal = itemPrice * itemQty;
 
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Quantity</label>
-                      <input
-                        type="number"
-                        min={1}
-                        required
-                        value={orderQty}
-                        onChange={(e) => setOrderQty(e.target.value)}
-                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
-                      />
-                    </div>
+                          return (
+                            <div
+                              key={p.id}
+                              className={`rounded-xl border transition-colors ${
+                                isSelected
+                                  ? 'bg-emerald-50/60 border-[#0d5c3f]'
+                                  : 'bg-[#faf7f0] border-[#dfd7c5] hover:border-[#0d5c3f]/50'
+                              }`}
+                            >
+                              <label className="flex items-start gap-3 p-3 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={() => toggleManualOrderProduct(p)}
+                                  className="mt-0.5 w-4 h-4 accent-[#0d5c3f] rounded cursor-pointer shrink-0"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <span className="text-sm font-semibold text-stone-900 block leading-snug">
+                                    {p.title}
+                                  </span>
+                                  <span className="text-[11px] text-stone-600 font-mono tabular-nums block mt-0.5">
+                                    Reseller ৳{p.price} / MRP ৳{p.mrp}
+                                  </span>
+                                </div>
+                                {isSelected && (
+                                  <span className="text-xs font-bold font-mono tabular-nums text-[#0d5c3f] shrink-0">
+                                    ৳{lineSubtotal}
+                                  </span>
+                                )}
+                              </label>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Selling Price per Unit (৳)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        required
-                        value={orderSellingPrice}
-                        onChange={(e) => setOrderSellingPrice(e.target.value)}
-                        className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
-                      />
+                              {isSelected && (
+                                <div className="px-3 pb-3 pt-2 border-t border-[#dfd7c5]/80 grid grid-cols-2 gap-3">
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-stone-700 mb-1">
+                                      Quantity
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      required
+                                      value={draft.qty}
+                                      onChange={(e) => updateManualOrderItemQty(p.id, e.target.value)}
+                                      className="w-full px-3 py-2 bg-white border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-stone-700 mb-1">
+                                      Selling Price / Unit (৳)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      required
+                                      value={draft.sellingPrice}
+                                      onChange={(e) => updateManualOrderItemPrice(p.id, e.target.value)}
+                                      className="w-full px-3 py-2 bg-white border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
 
                     <div className="gold-hairline my-1" />
@@ -2169,19 +2263,43 @@ export default function App() {
                     </div>
 
                     {(() => {
-                      const prod = products.find((p) => p.id === orderProductId);
-                      const qty = Math.max(1, Number(orderQty) || 1);
-                      const unitPrice = Math.max(0, Number(orderSellingPrice) || prod?.mrp || 0);
-                      const subtotal = unitPrice * qty;
+                      const selectedEntries = products
+                        .filter((p) => Boolean(selectedOrderItems[p.id]))
+                        .map((prod) => {
+                          const draft = selectedOrderItems[prod.id];
+                          const qty = Math.max(1, Number(draft.qty) || 1);
+                          const unitPrice = Math.max(0, Number(draft.sellingPrice) || prod.mrp || 0);
+                          const lineSubtotal = unitPrice * qty;
+                          const lineProfit = Math.max(0, (unitPrice - prod.price) * qty);
+                          return { prod, qty, unitPrice, lineSubtotal, lineProfit };
+                        });
+                      const subtotal = selectedEntries.reduce((sum, entry) => sum + entry.lineSubtotal, 0);
+                      const totalQty = selectedEntries.reduce((sum, entry) => sum + entry.qty, 0);
                       const delivery = orderZone === 'inside' ? siteContent.insideDhakaCost : siteContent.outsideDhakaCost;
                       const adv = Math.max(0, Number(orderAdvancePaid) || 0);
                       const total = Math.max(0, subtotal + delivery - adv);
-                      const estProfit = prod ? Math.max(0, (unitPrice - prod.price) * qty) : 0;
+                      const estProfit = selectedEntries.reduce((sum, entry) => sum + entry.lineProfit, 0);
 
                       return (
                         <div className="p-4 rounded-2xl bg-[#faf7f0] border border-[#e5d39b] space-y-1.5 text-xs font-mono tabular-nums">
-                          <div className="flex justify-between">
-                            <span className="text-stone-600 font-sans">Subtotal ({qty} × ৳{unitPrice}):</span>
+                          {selectedEntries.length === 0 ? (
+                            <p className="text-stone-600 font-sans">
+                              Tick at least one product above to calculate order totals.
+                            </p>
+                          ) : (
+                            selectedEntries.map((entry) => (
+                              <div key={entry.prod.id} className="flex justify-between gap-2 text-stone-700">
+                                <span className="font-sans truncate">
+                                  {entry.prod.title} ({entry.qty} × ৳{entry.unitPrice})
+                                </span>
+                                <span className="font-semibold text-stone-900 shrink-0">৳{entry.lineSubtotal}</span>
+                              </div>
+                            ))
+                          )}
+                          <div className={`flex justify-between ${selectedEntries.length > 0 ? 'pt-1.5 border-t border-[#e5d39b]/60' : ''}`}>
+                            <span className="text-stone-600 font-sans">
+                              Subtotal ({selectedEntries.length} {selectedEntries.length === 1 ? 'product' : 'products'}, {totalQty} qty):
+                            </span>
                             <span className="font-semibold text-stone-900">৳{subtotal}</span>
                           </div>
                           <div className="flex justify-between">
@@ -2208,7 +2326,7 @@ export default function App() {
 
                     <button
                       type="submit"
-                      disabled={busy}
+                      disabled={busy || products.filter((p) => Boolean(selectedOrderItems[p.id])).length === 0}
                       className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md cursor-pointer"
                     >
                       {busy ? 'Submitting...' : 'Submit Order'}
@@ -4127,8 +4245,12 @@ export default function App() {
           onCopyCaption={copyToClipboard}
           onOrderProduct={(prod) => {
             setSelectedProduct(null);
-            setOrderProductId(prod.id);
-            setOrderSellingPrice(String(prod.mrp));
+            setSelectedOrderItems({
+              [prod.id]: {
+                qty: '1',
+                sellingPrice: String(prod.mrp)
+              }
+            });
             setSellerTab('order-entry');
           }}
           onMessageAboutProduct={(prod) => {
@@ -4249,16 +4371,32 @@ export default function App() {
           onCreate={async (payload) => {
             const client = getSupabaseClient();
             if (!client) return;
-            const product = products.find((p) => p.id === payload.productId);
-            if (!product) return;
+            const resolvedItems = payload.items
+              .map((entry) => {
+                const product = products.find((p) => p.id === entry.productId);
+                if (!product) return null;
+                return {
+                  product,
+                  qty: Math.max(1, Number(entry.qty) || 1),
+                  sellingPrice: Math.max(0, Number(entry.sellingPrice) || product.mrp)
+                };
+              })
+              .filter(
+                (item): item is { product: Product; qty: number; sellingPrice: number } =>
+                  Boolean(item)
+              );
+            if (resolvedItems.length === 0) {
+              showToast('Select at least one product first.');
+              return;
+            }
             setBusy(true);
             try {
               const chosenCourier = (payload.courier || '').trim() || 'Steadfast';
-              const created = await createOrderWithItemInDb(client, {
+              const firstProductSellerId =
+                resolvedItems.find((item) => item.product.seller_id)?.product.seller_id || null;
+              const created = await createOrderWithItemsInDb(client, {
                 buyer_id: payload.sellerId || currentUser.id,
-                product,
-                qty: payload.qty,
-                sellingPrice: payload.sellingPrice,
+                items: resolvedItems,
                 deliveryCharge: payload.deliveryCharge,
                 advancePaid: payload.advancePaid,
                 courier: chosenCourier,
@@ -4267,13 +4405,18 @@ export default function App() {
                 customerPhone: payload.customerPhone,
                 customerAddress: payload.customerAddress,
                 giftNote: payload.giftNote,
-                profitOwnerId: payload.sellerId || product.seller_id || null
+                profitOwnerId: payload.sellerId || firstProductSellerId
               });
               let bookingResult: { booked: boolean; updatedOrder: Order; message: string } | null = null;
               if (!(created.tracking_id || '').trim()) {
+                const itemsNote = resolvedItems
+                  .map((entry) =>
+                    entry.qty > 1 ? `${entry.product.title} × ${entry.qty}` : entry.product.title
+                  )
+                  .join(', ');
                 bookingResult = await bookOrderWithCourier(created, {
                   silent: true,
-                  productNote: [product.title, payload.giftNote].filter(Boolean).join(' — ')
+                  productNote: [itemsNote, payload.giftNote].filter(Boolean).join(' — ')
                 });
               }
               const finalOrder = bookingResult?.updatedOrder || created;

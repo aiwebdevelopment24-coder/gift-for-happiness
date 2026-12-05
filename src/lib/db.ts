@@ -1084,13 +1084,15 @@ export async function deleteProductInDb(
   }
 }
 
-export async function createOrderWithItemInDb(
+export async function createOrderWithItemsInDb(
   client: SupabaseClient,
   input: {
     buyer_id: string | null;
-    product: Product;
-    qty: number;
-    sellingPrice: number;
+    items: Array<{
+      product: Product;
+      qty: number;
+      sellingPrice: number;
+    }>;
     deliveryCharge: number;
     advancePaid: number;
     courier: string;
@@ -1104,9 +1106,21 @@ export async function createOrderWithItemInDb(
     is_test?: boolean;
   }
 ): Promise<Order> {
-  const qty = Math.max(1, Number(input.qty) || 1);
-  const sellingPrice = Math.max(0, Number(input.sellingPrice) || Number(input.product.mrp) || 0);
-  const subtotal = sellingPrice * qty;
+  if (!input.items || input.items.length === 0) {
+    throw new Error('Select at least one product to create an order.');
+  }
+
+  const normalizedItems = input.items.map((item) => {
+    const qty = Math.max(1, Number(item.qty) || 1);
+    const sellingPrice = Math.max(0, Number(item.sellingPrice) || Number(item.product.mrp) || 0);
+    return {
+      product: item.product,
+      qty,
+      sellingPrice
+    };
+  });
+
+  const subtotal = normalizedItems.reduce((sum, item) => sum + item.sellingPrice * item.qty, 0);
   const delivery_charge = Math.max(0, Number(input.deliveryCharge) || 0);
   const advancePaid = Math.max(0, Number(input.advancePaid) || 0);
   const total = Math.max(0, subtotal + delivery_charge - advancePaid);
@@ -1138,15 +1152,15 @@ export async function createOrderWithItemInDb(
   const { error: orderErr } = await client.from('orders').insert(orderRow);
   if (orderErr) throw orderErr;
 
-  const itemRow: OrderItem = {
+  const itemRows: OrderItem[] = normalizedItems.map((item) => ({
     id: generateUuid(),
     order_id: orderId,
-    product_id: input.product.id,
-    qty,
-    price: sellingPrice
-  };
+    product_id: item.product.id,
+    qty: item.qty,
+    price: item.sellingPrice
+  }));
 
-  const { error: itemErr } = await client.from('order_items').insert(itemRow);
+  const { error: itemErr } = await client.from('order_items').insert(itemRows);
   if (itemErr) {
     // Clean up orphaned order header if item insert failed
     await client.from('orders').delete().eq('id', orderId);
@@ -1154,8 +1168,12 @@ export async function createOrderWithItemInDb(
   }
 
   // Update seller wallet pending_profit (or available_balance if created directly as Delivered)
-  const orderProfit = Math.max(0, (sellingPrice - Number(input.product.price || 0)) * qty);
-  const ownerId = input.profitOwnerId || input.buyer_id || input.product.seller_id;
+  const orderProfit = normalizedItems.reduce(
+    (sum, item) => sum + Math.max(0, (item.sellingPrice - Number(item.product.price || 0)) * item.qty),
+    0
+  );
+  const firstProductSellerId = normalizedItems.find((item) => item.product.seller_id)?.product.seller_id || null;
+  const ownerId = input.profitOwnerId || input.buyer_id || firstProductSellerId;
   if (ownerId && orderProfit > 0 && status !== 'Cancelled' && status !== 'Returned') {
     const currentWallet = await ensureWalletRow(client, ownerId);
     if (status === 'Delivered') {
@@ -1165,7 +1183,7 @@ export async function createOrderWithItemInDb(
     }
   }
 
-  const createdOrder = normalizeOrder(orderRow, [itemRow]);
+  const createdOrder = normalizeOrder(orderRow, itemRows);
   // Explicit creation-time test flagging ONLY (never inspects tracking_id or courier)
   const orderReason =
     input.is_test === true
@@ -1186,6 +1204,49 @@ export async function createOrderWithItemInDb(
     }
   }
   return createdOrder;
+}
+
+export async function createOrderWithItemInDb(
+  client: SupabaseClient,
+  input: {
+    buyer_id: string | null;
+    product: Product;
+    qty: number;
+    sellingPrice: number;
+    deliveryCharge: number;
+    advancePaid: number;
+    courier: string;
+    trackingId: string;
+    customerName: string;
+    customerPhone: string;
+    customerAddress: string;
+    giftNote?: string;
+    status?: OrderStatus;
+    profitOwnerId?: string | null;
+    is_test?: boolean;
+  }
+): Promise<Order> {
+  return createOrderWithItemsInDb(client, {
+    buyer_id: input.buyer_id,
+    items: [
+      {
+        product: input.product,
+        qty: input.qty,
+        sellingPrice: input.sellingPrice
+      }
+    ],
+    deliveryCharge: input.deliveryCharge,
+    advancePaid: input.advancePaid,
+    courier: input.courier,
+    trackingId: input.trackingId,
+    customerName: input.customerName,
+    customerPhone: input.customerPhone,
+    customerAddress: input.customerAddress,
+    giftNote: input.giftNote,
+    status: input.status,
+    profitOwnerId: input.profitOwnerId,
+    is_test: input.is_test
+  });
 }
 
 function walletBucketForStatus(status: OrderStatus): 'available' | 'pending' | 'none' {

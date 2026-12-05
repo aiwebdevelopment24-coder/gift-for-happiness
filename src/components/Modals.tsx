@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Copy,
@@ -470,7 +470,13 @@ export function OrderInspectionModal({
             )}
             <p className="font-mono tabular-nums text-stone-800">Subtotal: ৳{order.subtotal} + Delivery: ৳{order.delivery_charge}</p>
             {order.advancePaid > 0 && <p className="font-mono tabular-nums text-stone-800">Advance Paid: -৳{order.advancePaid}</p>}
-            <p className="font-mono tabular-nums font-bold text-stone-900">Total / COD: ৳{computedTotal}</p>
+            {computedTotal === 0 ? (
+              <p className="font-mono tabular-nums font-bold text-[#0d5c3f]">
+                COD: ৳0 <span className="font-sans text-xs font-semibold text-emerald-700">(Fully paid — No COD due)</span>
+              </p>
+            ) : (
+              <p className="font-mono tabular-nums font-bold text-stone-900">Total / COD: ৳{computedTotal}</p>
+            )}
             {isAdminPersonal ? (
               <>
                 <p className="font-mono tabular-nums text-stone-700">
@@ -558,6 +564,23 @@ export function OrderInspectionModal({
             </div>
           )}
 
+          <div className={`px-3.5 py-2 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+            computedTotal === 0
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-[#faf7f0] border-[#e6dfd0] text-stone-800'
+          }`}>
+            <span className="font-semibold">
+              {computedTotal === 0
+                ? 'Payment Status: Fully paid — No COD due'
+                : order.advancePaid > 0
+                ? `Payment Status: Advance ৳${order.advancePaid} paid`
+                : 'Payment Status: Cash on Delivery'}
+            </span>
+            <span className="font-mono tabular-nums font-bold">
+              COD: ৳{computedTotal}
+            </span>
+          </div>
+
           {isTerminalNegative && (
             <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold space-y-1">
               <div className="flex items-center gap-2">
@@ -616,6 +639,9 @@ export function OrderInspectionModal({
                           Items: {itemSummaryText}
                         </p>
                       )}
+                      <p className={`font-mono font-semibold ${computedTotal === 0 ? 'text-emerald-800' : 'text-stone-800'}`}>
+                        {computedTotal === 0 ? 'COD: ৳0 (Fully paid — No COD due)' : `COD Due: ৳${computedTotal}`}
+                      </p>
                       {consignmentId && (
                         <>
                           <p className="font-mono font-semibold text-stone-900">
@@ -1312,8 +1338,10 @@ export function AdminCreateOrderModal({
   const [selectedItems, setSelectedItems] = useState<
     Record<string, { qty: string; sellingPrice: string }>
   >({});
-  const [zone, setZone] = useState<'inside' | 'outside'>('inside');
+  const [zone, setZone] = useState<'inside' | 'outside' | 'free'>('inside');
   const [advancePaid, setAdvancePaid] = useState('0');
+  const [codZeroMode, setCodZeroMode] = useState(false);
+  const savedAdvanceBeforeCodZero = useRef('0');
   const [courierName, setCourierName] = useState(
     couriers.find((c) => c.name.toLowerCase().includes('steadfast'))?.name || firstCourier?.name || 'Steadfast'
   );
@@ -1375,12 +1403,35 @@ export function AdminCreateOrderModal({
       return { prod, qty: qtyNum, unitPrice, lineSubtotal, lineProfit };
     });
 
-  const deliveryCharge = zone === 'inside' ? siteContent.insideDhakaCost : siteContent.outsideDhakaCost;
+  const deliveryCharge =
+    zone === 'free'
+      ? 0
+      : zone === 'inside'
+      ? siteContent.insideDhakaCost
+      : siteContent.outsideDhakaCost;
   const subtotal = selectedEntries.reduce((sum, entry) => sum + entry.lineSubtotal, 0);
   const totalQty = selectedEntries.reduce((sum, entry) => sum + entry.qty, 0);
-  const adv = Math.max(0, Number(advancePaid) || 0);
-  const liveTotal = Math.max(0, subtotal + deliveryCharge - adv);
+  const fullOrderTotal = Math.max(0, subtotal + deliveryCharge);
+  const adv = codZeroMode ? fullOrderTotal : Math.max(0, Number(advancePaid) || 0);
+  const liveTotal = Math.max(0, fullOrderTotal - adv);
   const estProfit = selectedEntries.reduce((sum, entry) => sum + entry.lineProfit, 0);
+
+  useEffect(() => {
+    if (codZeroMode) {
+      setAdvancePaid(String(fullOrderTotal));
+    }
+  }, [codZeroMode, fullOrderTotal]);
+
+  const handleToggleCodZero = () => {
+    if (codZeroMode) {
+      setCodZeroMode(false);
+      setAdvancePaid(savedAdvanceBeforeCodZero.current);
+    } else {
+      savedAdvanceBeforeCodZero.current = advancePaid;
+      setCodZeroMode(true);
+      setAdvancePaid(String(fullOrderTotal));
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1560,20 +1611,41 @@ export function AdminCreateOrderModal({
                 <label className="block text-xs font-semibold text-stone-700 mb-1">Delivery Zone</label>
                 <select
                   value={zone}
-                  onChange={(e) => setZone(e.target.value as 'inside' | 'outside')}
+                  onChange={(e) => setZone(e.target.value as 'inside' | 'outside' | 'free')}
                   className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                 >
                   <option value="inside">Inside Dhaka (৳{siteContent.insideDhakaCost})</option>
                   <option value="outside">Outside Dhaka (৳{siteContent.outsideDhakaCost})</option>
+                  <option value="free">Free delivery (৳0)</option>
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">Advance (৳)</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-stone-700">Advance (৳)</label>
+                  <button
+                    type="button"
+                    onClick={handleToggleCodZero}
+                    aria-pressed={codZeroMode}
+                    className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                      codZeroMode
+                        ? 'bg-[#0d5c3f] text-white border-[#0d5c3f]'
+                        : 'bg-[#faf7f0] text-[#0d5c3f] border-[#0d5c3f]/40 hover:bg-emerald-50'
+                    }`}
+                  >
+                    COD ৳0
+                  </button>
+                </div>
                 <input
                   type="number"
                   min={0}
                   value={advancePaid}
-                  onChange={(e) => setAdvancePaid(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    if (codZeroMode && nextVal !== String(fullOrderTotal)) {
+                      setCodZeroMode(false);
+                    }
+                    setAdvancePaid(nextVal);
+                  }}
                   className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
                 />
               </div>
@@ -1644,14 +1716,27 @@ export function AdminCreateOrderModal({
                 <span className="font-semibold text-stone-900">৳{deliveryCharge}</span>
               </div>
               {adv > 0 && (
-                <div className="flex justify-between">
-                  <span className="text-stone-600 font-sans">Advance Paid:</span>
-                  <span className="font-semibold text-stone-900">-৳{adv}</span>
-                </div>
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-stone-600 font-sans">Order Total:</span>
+                    <span className="font-semibold text-stone-900">৳{fullOrderTotal}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-stone-600 font-sans">Advance Paid:</span>
+                    <span className="font-semibold text-stone-900">-৳{adv}</span>
+                  </div>
+                </>
               )}
-              <div className="flex justify-between pt-2 border-t border-[#e5d39b] text-sm">
-                <span className="font-bold font-sans text-[#0d5c3f]">Total / COD:</span>
-                <span className="font-bold text-[#0d5c3f]">৳{liveTotal}</span>
+              <div className="flex justify-between items-center pt-2 border-t border-[#e5d39b] text-sm">
+                <span className="font-bold font-sans text-[#0d5c3f]">
+                  {liveTotal === 0 && (adv > 0 || codZeroMode) ? 'COD:' : 'Total / COD:'}
+                </span>
+                <span className="font-bold text-[#0d5c3f]">
+                  ৳{liveTotal}
+                  {liveTotal === 0 && (adv > 0 || codZeroMode) && (
+                    <span className="ml-1.5 text-xs font-sans font-semibold text-emerald-700">• Fully paid</span>
+                  )}
+                </span>
               </div>
               <div className="flex justify-between text-[#083b28] font-bold">
                 <span className="font-sans">Estimated Profit:</span>

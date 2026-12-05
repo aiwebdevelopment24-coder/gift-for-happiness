@@ -18,7 +18,7 @@ export default async function handler(req: any, res: any) {
   const recipientName = String(body.recipientName || '').trim();
   const recipientPhone = String(body.recipientPhone || '').trim();
   const recipientAddress = String(body.recipientAddress || '').trim();
-  const codAmount = Number(body.codAmount || 0);
+  const codAmount = Math.max(0, Number(body.codAmount ?? 0) || 0);
   const note = String(body.note || '');
   if (!courierName.toLowerCase().includes('steadfast'))
     return res.json({

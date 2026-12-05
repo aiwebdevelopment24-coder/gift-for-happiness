@@ -255,8 +255,10 @@ export default function App() {
   const [orderCustomerName, setOrderCustomerName] = useState('');
   const [orderCustomerPhone, setOrderCustomerPhone] = useState('');
   const [orderCustomerAddress, setOrderCustomerAddress] = useState('');
-  const [orderZone, setOrderZone] = useState<'inside' | 'outside'>('inside');
+  const [orderZone, setOrderZone] = useState<'inside' | 'outside' | 'free'>('inside');
   const [orderAdvancePaid, setOrderAdvancePaid] = useState('0');
+  const [orderCodZeroMode, setOrderCodZeroMode] = useState(false);
+  const savedOrderAdvanceRef = useRef('0');
 
   // Seller: Wallet Withdrawal form
   const [wdrMethod, setWdrMethod] = useState<'bKash' | 'Nagad'>('bKash');
@@ -605,6 +607,43 @@ export default function App() {
       totalAdminProfit
     };
   }, [adminPersonalOrders]);
+
+  const sellerOrderDraftFullTotal = useMemo(() => {
+    const subtotal = products
+      .filter((p) => Boolean(selectedOrderItems[p.id]))
+      .reduce((sum, prod) => {
+        const draft = selectedOrderItems[prod.id];
+        const qty = Math.max(1, Number(draft.qty) || 1);
+        const rawPrice = String(draft.sellingPrice ?? '').trim();
+        const parsedPrice = rawPrice === '' ? 0 : Number(rawPrice);
+        const unitPrice = Math.max(0, Number.isFinite(parsedPrice) ? parsedPrice : 0);
+        return sum + unitPrice * qty;
+      }, 0);
+    const delivery =
+      orderZone === 'free'
+        ? 0
+        : orderZone === 'inside'
+        ? siteContent.insideDhakaCost
+        : siteContent.outsideDhakaCost;
+    return Math.max(0, subtotal + delivery);
+  }, [products, selectedOrderItems, orderZone, siteContent.insideDhakaCost, siteContent.outsideDhakaCost]);
+
+  useEffect(() => {
+    if (orderCodZeroMode) {
+      setOrderAdvancePaid(String(sellerOrderDraftFullTotal));
+    }
+  }, [orderCodZeroMode, sellerOrderDraftFullTotal]);
+
+  const handleToggleSellerCodZero = () => {
+    if (orderCodZeroMode) {
+      setOrderCodZeroMode(false);
+      setOrderAdvancePaid(savedOrderAdvanceRef.current);
+    } else {
+      savedOrderAdvanceRef.current = orderAdvancePaid;
+      setOrderCodZeroMode(true);
+      setOrderAdvancePaid(String(sellerOrderDraftFullTotal));
+    }
+  };
 
   const myWithdrawals = useMemo(() => {
     if (!currentUser) return [];
@@ -955,8 +994,14 @@ export default function App() {
     }
 
     const deliveryCharge =
-      orderZone === 'inside' ? siteContent.insideDhakaCost : siteContent.outsideDhakaCost;
-    const advancePaid = Math.max(0, Number(orderAdvancePaid) || 0);
+      orderZone === 'free'
+        ? 0
+        : orderZone === 'inside'
+        ? siteContent.insideDhakaCost
+        : siteContent.outsideDhakaCost;
+    const advancePaid = orderCodZeroMode
+      ? sellerOrderDraftFullTotal
+      : Math.max(0, Number(orderAdvancePaid) || 0);
 
     setBusy(true);
     try {
@@ -992,7 +1037,10 @@ export default function App() {
       setOrderCustomerName('');
       setOrderCustomerPhone('');
       setOrderCustomerAddress('');
+      setOrderZone('inside');
       setOrderAdvancePaid('0');
+      setOrderCodZeroMode(false);
+      savedOrderAdvanceRef.current = '0';
       setSellerTab('orders');
       setInspectedOrder(finalOrder);
       if (booking.booked) {
@@ -2387,21 +2435,42 @@ export default function App() {
                       <label className="block text-xs font-semibold text-stone-700 mb-1">Delivery Zone</label>
                       <select
                         value={orderZone}
-                        onChange={(e) => setOrderZone(e.target.value as 'inside' | 'outside')}
+                        onChange={(e) => setOrderZone(e.target.value as 'inside' | 'outside' | 'free')}
                         className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                       >
                         <option value="inside">Inside Dhaka (৳{siteContent.insideDhakaCost})</option>
                         <option value="outside">Outside Dhaka (৳{siteContent.outsideDhakaCost})</option>
+                        <option value="free">Free delivery (৳0)</option>
                       </select>
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1">Advance Paid (৳ — optional)</label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block text-xs font-semibold text-stone-700">Advance Paid (৳ — optional)</label>
+                        <button
+                          type="button"
+                          onClick={handleToggleSellerCodZero}
+                          aria-pressed={orderCodZeroMode}
+                          className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                            orderCodZeroMode
+                              ? 'bg-[#0d5c3f] text-white border-[#0d5c3f]'
+                              : 'bg-[#faf7f0] text-[#0d5c3f] border-[#0d5c3f]/40 hover:bg-emerald-50'
+                          }`}
+                        >
+                          COD ৳0
+                        </button>
+                      </div>
                       <input
                         type="number"
                         min={0}
                         value={orderAdvancePaid}
-                        onChange={(e) => setOrderAdvancePaid(e.target.value)}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          if (orderCodZeroMode && nextVal !== String(sellerOrderDraftFullTotal)) {
+                            setOrderCodZeroMode(false);
+                          }
+                          setOrderAdvancePaid(nextVal);
+                        }}
                         className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
                       />
                     </div>
@@ -2421,9 +2490,15 @@ export default function App() {
                         });
                       const subtotal = selectedEntries.reduce((sum, entry) => sum + entry.lineSubtotal, 0);
                       const totalQty = selectedEntries.reduce((sum, entry) => sum + entry.qty, 0);
-                      const delivery = orderZone === 'inside' ? siteContent.insideDhakaCost : siteContent.outsideDhakaCost;
-                      const adv = Math.max(0, Number(orderAdvancePaid) || 0);
-                      const total = Math.max(0, subtotal + delivery - adv);
+                      const delivery =
+                        orderZone === 'free'
+                          ? 0
+                          : orderZone === 'inside'
+                          ? siteContent.insideDhakaCost
+                          : siteContent.outsideDhakaCost;
+                      const fullOrderTotal = Math.max(0, subtotal + delivery);
+                      const adv = orderCodZeroMode ? fullOrderTotal : Math.max(0, Number(orderAdvancePaid) || 0);
+                      const total = Math.max(0, fullOrderTotal - adv);
                       const estProfit = selectedEntries.reduce((sum, entry) => sum + entry.lineProfit, 0);
 
                       return (
@@ -2453,14 +2528,27 @@ export default function App() {
                             <span className="font-semibold text-stone-900">৳{delivery}</span>
                           </div>
                           {adv > 0 && (
-                            <div className="flex justify-between">
-                              <span className="text-stone-600 font-sans">Advance Paid:</span>
-                              <span className="font-semibold text-stone-900">-৳{adv}</span>
-                            </div>
+                            <>
+                              <div className="flex justify-between">
+                                <span className="text-stone-600 font-sans">Order Total:</span>
+                                <span className="font-semibold text-stone-900">৳{fullOrderTotal}</span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span className="text-stone-600 font-sans">Advance Paid:</span>
+                                <span className="font-semibold text-stone-900">-৳{adv}</span>
+                              </div>
+                            </>
                           )}
-                          <div className="flex justify-between pt-2 border-t border-[#e5d39b] text-sm">
-                            <span className="font-bold font-sans text-[#0d5c3f]">Total / COD:</span>
-                            <span className="font-bold text-[#0d5c3f]">৳{total}</span>
+                          <div className="flex justify-between items-center pt-2 border-t border-[#e5d39b] text-sm">
+                            <span className="font-bold font-sans text-[#0d5c3f]">
+                              {total === 0 && (adv > 0 || orderCodZeroMode) ? 'COD:' : 'Total / COD:'}
+                            </span>
+                            <span className="font-bold text-[#0d5c3f]">
+                              ৳{total}
+                              {total === 0 && (adv > 0 || orderCodZeroMode) && (
+                                <span className="ml-1.5 text-xs font-sans font-semibold text-emerald-700">• Fully paid</span>
+                              )}
+                            </span>
                           </div>
                           <div className="flex justify-between text-[#083b28] font-bold">
                             <span className="font-sans">Your Estimated Profit:</span>
@@ -2614,8 +2702,13 @@ export default function App() {
                               </td>
                               <td className="py-4 px-4 align-top font-mono tabular-nums text-xs">
                                 <span className="font-bold text-stone-900 block">
-                                  Total: ৳{total} | COD: ৳{total}
+                                  Total: ৳{order.subtotal + order.delivery_charge} | COD: ৳{total}
                                 </span>
+                                {total === 0 && (order.advancePaid > 0 || order.subtotal + order.delivery_charge > 0) && (
+                                  <span className="text-[11px] font-sans font-semibold text-emerald-700 block">
+                                    Fully paid • No COD due
+                                  </span>
+                                )}
                                 <span className="font-bold text-[#0d5c3f] block">Profit: ৳{profit}</span>
                               </td>
                               <td className="py-4 px-4 align-top">
@@ -3621,8 +3714,13 @@ export default function App() {
                               </td>
                               <td className="py-4 px-4 align-top font-mono tabular-nums text-xs">
                                 <span className="font-bold text-stone-900 block">
-                                  Total: ৳{total} | COD: ৳{total}
+                                  Total: ৳{order.subtotal + order.delivery_charge} | COD: ৳{total}
                                 </span>
+                                {total === 0 && (order.advancePaid > 0 || order.subtotal + order.delivery_charge > 0) && (
+                                  <span className="text-[11px] font-sans font-semibold text-emerald-700 block">
+                                    Fully paid • No COD due
+                                  </span>
+                                )}
                                 <span className="font-bold text-[#0d5c3f] block">
                                   {isAdminPersonal ? `Admin Profit: ৳${profit}` : `Profit: ৳${profit}`}
                                 </span>
@@ -4106,6 +4204,11 @@ export default function App() {
                                 </td>
                                 <td className="py-3.5 px-4 align-top font-mono tabular-nums">
                                   <span className="font-bold text-stone-900 block">COD: ৳{cod}</span>
+                                  {cod === 0 && (order.advancePaid > 0 || order.subtotal + order.delivery_charge > 0) && (
+                                    <span className="text-[11px] font-sans font-semibold text-emerald-700 block">
+                                      Fully paid • No COD due
+                                    </span>
+                                  )}
                                   <span className="text-[11px] text-stone-600 block">
                                     Cost: ৳{order.adminPersonalMeta?.sellerCost ?? 0} | Recv: ৳{order.adminPersonalMeta?.receivingPrice ?? 0}
                                   </span>

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { MessageCircle, RefreshCw, Send, Package, ShoppingBag, Trash2, Users } from 'lucide-react';
 import type { MessageRow, Order, Product, Profile } from '../types';
-import { shortOrderCode } from '../lib/db';
+import { filterMessagesVisibleToUser, shortOrderCode } from '../lib/db';
 import { ConfirmDeleteModal } from './Modals';
 
 export const GROUP_CHAT_CHANNEL_ID = '__GROUP_ALL_SELLERS__';
@@ -77,6 +77,12 @@ export function ChatPanel({
     ? selectedChannelId || sellers[0]?.id || ''
     : adminProfile?.id || '';
 
+  // Filter out messages deleted for the current user only
+  const visibleMessages = useMemo(
+    () => filterMessagesVisibleToUser(messages, currentUser.id),
+    [messages, currentUser.id]
+  );
+
   // Group messages have receiver_id === null and are sent by the admin or an approved seller
   const groupMemberIds = useMemo(() => {
     const ids = new Set<string>();
@@ -87,20 +93,20 @@ export function ChatPanel({
 
   const groupMessages = useMemo(
     () =>
-      messages.filter(
+      visibleMessages.filter(
         (m) => m.receiver_id === null && (!m.sender_id || groupMemberIds.has(m.sender_id))
       ),
-    [messages, groupMemberIds]
+    [visibleMessages, groupMemberIds]
   );
 
   const directAdminMessagesForSeller = useMemo(
     () =>
-      messages.filter(
+      visibleMessages.filter(
         (m) =>
           m.receiver_id !== null &&
           (m.sender_id === currentUser.id || m.receiver_id === currentUser.id)
       ),
-    [messages, currentUser.id]
+    [visibleMessages, currentUser.id]
   );
 
   const conversationMessages = useMemo(() => {
@@ -109,7 +115,7 @@ export function ChatPanel({
     }
     if (isAdmin) {
       if (!activePartnerId) return [];
-      return messages.filter(
+      return visibleMessages.filter(
         (m) =>
           m.receiver_id !== null &&
           ((m.sender_id === currentUser.id && m.receiver_id === activePartnerId) ||
@@ -122,7 +128,7 @@ export function ChatPanel({
     groupMessages,
     isAdmin,
     activePartnerId,
-    messages,
+    visibleMessages,
     currentUser.id,
     directAdminMessagesForSeller
   ]);
@@ -231,7 +237,7 @@ export function ChatPanel({
                 </div>
               ) : (
                 sellers.map((seller) => {
-                  const count = messages.filter(
+                  const count = visibleMessages.filter(
                     (m) =>
                       m.receiver_id !== null &&
                       (m.sender_id === seller.id || m.receiver_id === seller.id)
@@ -357,17 +363,13 @@ export function ChatPanel({
                         </span>
                         <div className="flex items-center gap-1.5">
                           <span className="tabular-nums">{new Date(msg.created_at).toLocaleString()}</span>
-                          {onDeleteMessage && (
+                          {onDeleteMessage && isMine && (
                             <button
                               type="button"
-                              title="Delete this message"
-                              aria-label="Delete this message"
+                              title="Delete for me"
+                              aria-label="Delete for me"
                               onClick={() => setPendingDeleteMessage(msg)}
-                              className={`p-1 rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center ${
-                                isMine
-                                  ? 'text-white/80 hover:text-white hover:bg-white/20 active:bg-white/30'
-                                  : 'text-stone-400 hover:text-rose-700 hover:bg-rose-50 active:bg-rose-100'
-                              }`}
+                              className="p-1 rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center text-white/80 hover:text-white hover:bg-white/20 active:bg-white/30"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -460,18 +462,15 @@ export function ChatPanel({
 
       {pendingDeleteMessage && (
         <ConfirmDeleteModal
-          title="Permanently Delete Message"
-          itemLabel={`${pendingDeleteMessage.receiver_id === null ? 'Group message' : 'Message'} from ${
-            pendingDeleteMessage.sender_id === currentUser.id
-              ? `You (${currentUser.name})`
-              : profiles.find((p) => p.id === pendingDeleteMessage.sender_id)?.name ||
-                (isAdmin ? 'Seller' : 'Admin')
-          }: "${
+          title="Delete for me"
+          subtitleText="This message will be hidden only on your side."
+          confirmLabel="Delete for me"
+          itemLabel={`Your ${pendingDeleteMessage.receiver_id === null ? 'group message' : 'message'}: "${
             pendingDeleteMessage.text.length > 90
               ? pendingDeleteMessage.text.slice(0, 90) + '…'
               : pendingDeleteMessage.text
           }"`}
-          description="This will permanently delete this message from Supabase. Other messages in this conversation will remain untouched."
+          description="Delete this message from your view only. It will remain visible on the other person's side."
           busy={deleting}
           onCancel={() => setPendingDeleteMessage(null)}
           onConfirm={async () => {

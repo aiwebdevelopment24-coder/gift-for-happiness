@@ -2175,6 +2175,8 @@ export function ConfirmDeleteModal({
   title,
   itemLabel,
   description,
+  subtitleText = 'This action is permanent and cannot be undone.',
+  confirmLabel = 'Permanently Delete',
   recordLines,
   warningMessage,
   blocked,
@@ -2185,6 +2187,8 @@ export function ConfirmDeleteModal({
   title: string;
   itemLabel: string;
   description: string;
+  subtitleText?: string;
+  confirmLabel?: string;
   recordLines?: string[];
   warningMessage?: string | null;
   blocked?: boolean;
@@ -2202,7 +2206,9 @@ export function ConfirmDeleteModal({
             </div>
             <div>
               <h3 className="text-lg font-bold text-stone-900">{title}</h3>
-              <p className="text-xs text-rose-700 font-semibold mt-0.5">This action is permanent and cannot be undone.</p>
+              {subtitleText && (
+                <p className="text-xs text-rose-700 font-semibold mt-0.5">{subtitleText}</p>
+              )}
             </div>
           </div>
           <button
@@ -2251,7 +2257,7 @@ export function ConfirmDeleteModal({
             onClick={() => void onConfirm()}
             className="px-4 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-40 text-white text-xs font-semibold shadow-sm cursor-pointer"
           >
-            {blocked ? 'Delete Blocked (Non-Test Data Protected)' : busy ? 'Deleting...' : 'Permanently Delete'}
+            {blocked ? 'Delete Blocked (Non-Test Data Protected)' : busy ? 'Deleting...' : confirmLabel}
           </button>
         </div>
       </div>

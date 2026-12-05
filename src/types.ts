@@ -143,6 +143,7 @@ export interface MessageRow {
   order_id: string | null;
   text: string;
   created_at: string;
+  deleted_for?: string[];
 }
 
 export interface CourierOption {

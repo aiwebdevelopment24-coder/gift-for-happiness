@@ -69,7 +69,7 @@ function getStoredReason(registry: TestDataRegistry, id: string, fallback: strin
  * STRICT EXPLICIT TEST-DATA CHECKS:
  * A record is test data IF AND ONLY IF its explicit is_test flag is strictly true
  * (either `record.is_test === true` from the DB column or its ID is explicitly recorded
- * in `test_data_registry` at creation time or via Admin's "Mark as test data").
+ * in `test_data_registry` at creation time).
  *
  * NEVER treats is_test === false, null, or undefined as test data.
  * NEVER runs heuristic regex checks against existing records.

@@ -14,7 +14,6 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
-  FlaskConical,
   LogOut,
   Menu,
   MessageCircle,
@@ -45,7 +44,7 @@ import {
   createOrderWithItemsInDb,
   createProductInDb,
   createWithdrawalInDb,
-  deleteMessageInDb,
+  deleteMessageForMeInDb,
   deleteOrderInDb,
   deleteProductInDb,
   deleteUserInDb,
@@ -55,6 +54,7 @@ import {
   fetchAllAppData,
   fetchProfileById,
   fetchSitePublicConfig,
+  filterMessagesVisibleToUser,
   formatOrderItemsCourierNote,
   generateUuid,
   getOrderProductNames,
@@ -91,10 +91,7 @@ import {
   isExplicitTestProduct,
   isExplicitTestUser,
   isExplicitTestWithdrawal,
-  markRecordAsTestDataInDb,
-  pruneDeletedTestIdsInDb,
-  unmarkRecordAsTestDataInDb,
-  type TestDataKind
+  pruneDeletedTestIdsInDb
 } from './lib/testData';
 import { AuthScreen } from './components/AuthScreen';
 import { ChatPanel } from './components/ChatPanel';
@@ -106,7 +103,6 @@ import {
   AdminCreateOrderModal,
   ConfirmDeleteModal,
   EditOrderModal,
-  EditProfileModal,
   EditWithdrawalModal,
   OrderInspectionModal,
   ProductDetailsModal,
@@ -316,7 +312,6 @@ export default function App() {
   const [editOrderModal, setEditOrderModal] = useState<Order | null>(null);
   const [deletionRequestedOrders, setDeletionRequestedOrders] = useState<Record<string, boolean>>({});
   const [requestingDeleteOrderId, setRequestingDeleteOrderId] = useState<string | null>(null);
-  const [editProfileModal, setEditProfileModal] = useState<Profile | null>(null);
   const [adjustWalletProfile, setAdjustWalletProfile] = useState<Profile | null>(null);
   const [editWithdrawalModal, setEditWithdrawalModal] = useState<WithdrawalRequest | null>(null);
   const [pendingDelete, setPendingDelete] = useState<
@@ -369,7 +364,6 @@ export default function App() {
     setEditProductModal(null);
     setCreateOrderModalOpen(false);
     setEditOrderModal(null);
-    setEditProfileModal(null);
     setAdjustWalletProfile(null);
     setEditWithdrawalModal(null);
   }, []);
@@ -683,16 +677,31 @@ export default function App() {
     return products.filter((p) => p.category === adminCatalogFilter);
   }, [products, adminCatalogFilter]);
 
-  // Admin: Test-purpose records (strictly auto-flagged TEST markers or manually marked)
-  const testUsersList = useMemo(
-    () =>
-      profiles
-        .filter((p) => p.id !== currentUser?.id && !isAdminProfile(p))
-        .map((profile) => ({ profile, reason: getUserTestReason(profile, testDataRegistry) }))
-        .filter((item): item is { profile: Profile; reason: string } => Boolean(item.reason)),
-    [profiles, currentUser?.id, testDataRegistry]
+  const visibleMessages = useMemo(
+    () => filterMessagesVisibleToUser(messages, currentUser?.id),
+    [messages, currentUser?.id]
   );
 
+  const sellerVisibleMessagesCount = useMemo(() => {
+    if (!currentUser) return 0;
+    const approvedGroupMemberIds = new Set<string>();
+    profiles.forEach((p) => {
+      if (p.role === 'admin' || (p.role === 'seller' && p.status === 'approved')) {
+        approvedGroupMemberIds.add(p.id);
+      }
+    });
+    const isEligibleGroup =
+      currentUser.role === 'admin' ||
+      (currentUser.role === 'seller' && currentUser.status === 'approved');
+    return visibleMessages.filter((m) => {
+      if (m.receiver_id === null) {
+        return isEligibleGroup && (!m.sender_id || approvedGroupMemberIds.has(m.sender_id));
+      }
+      return m.sender_id === currentUser.id || m.receiver_id === currentUser.id;
+    }).length;
+  }, [visibleMessages, currentUser, profiles]);
+
+  // Admin: Test-purpose records (strictly auto-flagged TEST markers or registry entries)
   const testOrdersList = useMemo(
     () =>
       orders
@@ -712,14 +721,6 @@ export default function App() {
     [withdrawals, testDataRegistry, profiles]
   );
 
-  const testProductsList = useMemo(
-    () =>
-      products
-        .map((product) => ({ product, reason: getProductTestReason(product, testDataRegistry) }))
-        .filter((item): item is { product: Product; reason: string } => Boolean(item.reason)),
-    [products, testDataRegistry]
-  );
-
   const testDataImpact = useMemo(
     () =>
       analyzeTestDataDeletionImpact({
@@ -732,53 +733,6 @@ export default function App() {
       }),
     [orders, profiles, withdrawals, products, testDataRegistry, currentUser?.id]
   );
-
-  const handleToggleTestDataMark = async (
-    kind: TestDataKind,
-    id: string,
-    label: string,
-    currentlyMarked: boolean
-  ) => {
-    if (kind === 'users') {
-      const target = profiles.find((p) => p.id === id);
-      if (target && (target.id === currentUser?.id || isAdminProfile(target))) {
-        showToast('Admin accounts cannot be marked as test data.');
-        return;
-      }
-    }
-    const client = getSupabaseClient();
-    if (!client) return;
-    setBusy(true);
-    try {
-      const nextRegistry = currentlyMarked
-        ? await unmarkRecordAsTestDataInDb(client, testDataRegistry, kind, id)
-        : await markRecordAsTestDataInDb(client, testDataRegistry, kind, id);
-      setTestDataRegistry(nextRegistry);
-      const nextFlag = !currentlyMarked;
-      if (kind === 'orders') {
-        setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, is_test: nextFlag } : o)));
-      } else if (kind === 'users') {
-        setProfiles((prev) => prev.map((p) => (p.id === id ? { ...p, is_test: nextFlag } : p)));
-        if (!nextFlag) {
-          setOrders((prev) => prev.map((o) => (o.buyer_id === id ? { ...o, is_test: false } : o)));
-          setWithdrawals((prev) => prev.map((w) => (w.user_id === id ? { ...w, is_test: false } : w)));
-        }
-      } else if (kind === 'withdrawals') {
-        setWithdrawals((prev) => prev.map((w) => (w.id === id ? { ...w, is_test: nextFlag } : w)));
-      } else if (kind === 'products') {
-        setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, is_test: nextFlag } : p)));
-      }
-      showToast(
-        currentlyMarked
-          ? `Removed test-data mark from ${label}.`
-          : `Marked ${label} as test data.`
-      );
-    } catch (err: any) {
-      showToast(`Failed to update test-data mark: ${err?.message || 'Error'}`);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   
   const resolveSellerName = useCallback(
@@ -1552,8 +1506,11 @@ export default function App() {
     }
   };
 
-  // Admin: Approve/Reject Seller
-  const handleSellerApproval = async (seller: Profile, nextStatus: 'approved' | 'rejected') => {
+  // Admin: Update Seller Account Status (Approve / Reject / Pending)
+  const handleSellerApproval = async (
+    seller: Profile,
+    nextStatus: 'approved' | 'rejected' | 'pending'
+  ) => {
     const client = getSupabaseClient();
     if (!client) return;
     setBusy(true);
@@ -1821,13 +1778,19 @@ export default function App() {
 
   const handleDeleteMessage = async (msg: MessageRow) => {
     const client = getSupabaseClient();
-    if (!client) return;
+    if (!client || !currentUser) return;
+    if (msg.sender_id !== currentUser.id) {
+      showToast('You can only delete your own messages.');
+      return;
+    }
     setBusy(true);
     try {
-      await deleteMessageInDb(client, msg.id);
-      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      const nextDeletedFor = await deleteMessageForMeInDb(client, msg, currentUser.id);
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, deleted_for: nextDeletedFor } : m))
+      );
       await refreshAllData();
-      showToast('Message permanently deleted.');
+      showToast('Message deleted for you.');
     } catch (err: any) {
       showToast(`Could not delete message: ${err?.message || 'Error'}`);
     } finally {
@@ -1871,7 +1834,7 @@ export default function App() {
     { tab: 'order-entry', label: 'Manual Order', icon: ClipboardList },
     { tab: 'orders', label: 'My Orders', icon: ShoppingBag, badge: mySellerOrders.length },
     { tab: 'wallet', label: 'Wallet', icon: Wallet },
-    { tab: 'messages', label: 'Messages', icon: MessageCircle },
+    { tab: 'messages', label: 'Messages', icon: MessageCircle, badge: sellerVisibleMessagesCount },
     { tab: 'profile', label: 'Profile', icon: User }
   ];
 
@@ -1888,7 +1851,7 @@ export default function App() {
     { tab: 'resellers', label: 'Applications', icon: ShieldCheck, badge: pendingSellers.length },
     { tab: 'payouts', label: 'Payouts', icon: Wallet, badge: withdrawals.length },
     { tab: 'users', label: 'Users', icon: Users, badge: profiles.length },
-    { tab: 'messages', label: 'Messages', icon: MessageCircle, badge: messages.length },
+    { tab: 'messages', label: 'Messages', icon: MessageCircle, badge: visibleMessages.length },
     { tab: 'settings', label: 'Site Settings', icon: Settings }
   ];
 
@@ -2941,7 +2904,7 @@ export default function App() {
               <ChatPanel
                 currentUser={currentUser}
                 profiles={profiles}
-                messages={messages}
+                messages={visibleMessages}
                 products={products}
                 orders={mySellerOrders}
                 initialProductId={chatProductId}
@@ -3322,22 +3285,6 @@ export default function App() {
                                 className="flex-1 py-2 rounded-xl bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-900 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
                               >
                                 <Edit3 className="w-3.5 h-3.5" /> Edit
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  void handleToggleTestDataMark(
-                                    'products',
-                                    product.id,
-                                    product.title,
-                                    testDataRegistry.products.includes(product.id)
-                                  )
-                                }
-                                className="py-2 px-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <FlaskConical className="w-3.5 h-3.5" />
-                                {testDataRegistry.products.includes(product.id) ? 'Unmark test' : 'Mark as test data'}
                               </button>
                               <button
                                 type="button"
@@ -3816,22 +3763,6 @@ export default function App() {
                                     className="px-3 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-xs font-semibold text-stone-900"
                                   >
                                     Edit
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      void handleToggleTestDataMark(
-                                        'orders',
-                                        order.id,
-                                        shortOrderCode(order.id),
-                                        testDataRegistry.orders.includes(order.id)
-                                      )
-                                    }
-                                    className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <FlaskConical className="w-3.5 h-3.5" />
-                                    {testDataRegistry.orders.includes(order.id) ? 'Unmark test' : 'Mark as test data'}
                                   </button>
                                   <button
                                     type="button"
@@ -4476,22 +4407,6 @@ export default function App() {
                                 <button
                                   type="button"
                                   disabled={busy}
-                                  onClick={() =>
-                                    void handleToggleTestDataMark(
-                                      'withdrawals',
-                                      wdr.id,
-                                      shortWithdrawalCode(wdr.id),
-                                      testDataRegistry.withdrawals.includes(wdr.id)
-                                    )
-                                  }
-                                  className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <FlaskConical className="w-3.5 h-3.5" />
-                                  {testDataRegistry.withdrawals.includes(wdr.id) ? 'Unmark test' : 'Mark as test data'}
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={busy}
                                   onClick={() => setPendingDelete({ kind: 'withdrawal', withdrawal: wdr })}
                                   className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                                 >
@@ -4613,30 +4528,39 @@ export default function App() {
                                   TEST
                                 </span>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => setEditProfileModal(p)}
-                                className="px-3 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-xs font-semibold text-stone-900 cursor-pointer"
-                              >
-                                Edit Profile
-                              </button>
                               {!isSelf && !isAdminProfile(p) && (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void handleToggleTestDataMark(
-                                      'users',
-                                      p.id,
-                                      p.name,
-                                      testDataRegistry.users.includes(p.id)
-                                    )
-                                  }
-                                  className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <FlaskConical className="w-3.5 h-3.5" />
-                                  {testDataRegistry.users.includes(p.id) ? 'Unmark test' : 'Mark as test data'}
-                                </button>
+                                <>
+                                  {p.status !== 'approved' && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleSellerApproval(p, 'approved')}
+                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 disabled:opacity-50 text-emerald-900 text-xs font-semibold cursor-pointer"
+                                    >
+                                      Approve
+                                    </button>
+                                  )}
+                                  {p.status !== 'rejected' && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleSellerApproval(p, 'rejected')}
+                                      className="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 disabled:opacity-50 text-amber-950 text-xs font-semibold cursor-pointer"
+                                    >
+                                      Reject
+                                    </button>
+                                  )}
+                                  {p.status !== 'pending' && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleSellerApproval(p, 'pending')}
+                                      className="px-2.5 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] disabled:opacity-50 text-stone-900 text-xs font-semibold cursor-pointer"
+                                    >
+                                      Pending
+                                    </button>
+                                  )}
+                                </>
                               )}
                               <button
                                 type="button"
@@ -4663,7 +4587,7 @@ export default function App() {
               <ChatPanel
                 currentUser={currentUser}
                 profiles={profiles}
-                messages={messages}
+                messages={visibleMessages}
                 products={products}
                 orders={orders}
                 initialPartnerId={chatPartnerId}
@@ -5300,37 +5224,6 @@ export default function App() {
           />
         )}
 
-      {editProfileModal && isAdmin && (
-        <EditProfileModal
-          profile={editProfileModal}
-          busy={busy}
-          onClose={() => setEditProfileModal(null)}
-          onSave={async (updated) => {
-            const client = getSupabaseClient();
-            if (!client) return;
-            setBusy(true);
-            try {
-              await updateProfileInDb(client, updated.id, {
-                name: updated.name,
-                shop_name: updated.shop_name,
-                phone: updated.phone,
-                address: updated.address,
-                payout_method: updated.payout_method,
-                payout_number: updated.payout_number,
-                status: updated.status
-              });
-              await refreshAllData();
-              setEditProfileModal(null);
-              showToast('User profile updated in Supabase!');
-            } catch (err: any) {
-              showToast(`Update failed: ${err?.message || 'Error'}`);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        />
-      )}
-
       {adjustWalletProfile && isAdmin && (
         <AdjustWalletModal
           profile={adjustWalletProfile}
@@ -5498,7 +5391,6 @@ export default function App() {
                   users: [pendingDelete.profile.id]
                 });
                 setTestDataRegistry(nextReg);
-                if (editProfileModal?.id === pendingDelete.profile.id) setEditProfileModal(null);
                 if (adjustWalletProfile?.id === pendingDelete.profile.id) setAdjustWalletProfile(null);
                 showToast(`User "${pendingDelete.profile.name}" permanently deleted.`);
               } else if (pendingDelete.kind === 'withdrawal') {

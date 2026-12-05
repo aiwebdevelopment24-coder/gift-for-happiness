@@ -726,16 +726,55 @@ function normalizeWithdrawal(row: any): WithdrawalRequest {
   };
 }
 
-function normalizeMessage(row: any): MessageRow {
+function normalizeMessage(row: any, fallbackDeletedForMap?: Record<string, string[]>): MessageRow {
+  const id = String(row.id);
+  const colDeletedFor = Array.isArray(row?.deleted_for)
+    ? row.deleted_for.map((uid: any) => String(uid)).filter(Boolean)
+    : [];
+  const mapDeletedFor = Array.isArray(fallbackDeletedForMap?.[id])
+    ? fallbackDeletedForMap[id].map((uid) => String(uid)).filter(Boolean)
+    : [];
+  const mergedDeletedFor = Array.from(new Set([...colDeletedFor, ...mapDeletedFor]));
   return {
-    id: String(row.id),
+    id,
     sender_id: row.sender_id ? String(row.sender_id) : null,
     receiver_id: row.receiver_id ? String(row.receiver_id) : null,
     product_id: row.product_id ? String(row.product_id) : null,
     order_id: row.order_id ? String(row.order_id) : null,
     text: String(row.text || ''),
-    created_at: String(row.created_at || new Date().toISOString())
+    created_at: String(row.created_at || new Date().toISOString()),
+    deleted_for: mergedDeletedFor
   };
+}
+
+export function filterMessagesVisibleToUser(
+  messages: MessageRow[],
+  userId?: string | null
+): MessageRow[] {
+  if (!userId) return messages;
+  return messages.filter(
+    (m) => !Array.isArray(m.deleted_for) || !m.deleted_for.includes(userId)
+  );
+}
+
+const DELETED_MESSAGES_SETTINGS_KEY = 'deleted_messages_map';
+
+function parseDeletedMessagesMap(raw: string | undefined): Record<string, string[]> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string[]> = {};
+    for (const [msgId, list] of Object.entries(parsed)) {
+      if (msgId && Array.isArray(list)) {
+        const clean = list.map((u) => String(u)).filter(Boolean);
+        if (clean.length > 0) out[msgId] = Array.from(new Set(clean));
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 export async function upsertSiteSetting(client: SupabaseClient, key: string, value: string): Promise<void> {
@@ -909,6 +948,7 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
   siteContent: SiteContent;
   couriers: CourierOption[];
   testDataRegistry: TestDataRegistry;
+  deletedMessagesMap: Record<string, string[]>;
 }> {
   const { data, error } = await client.from('site_settings').select('key, value');
   if (error) throw error;
@@ -979,8 +1019,9 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
   };
 
   const testDataRegistry = parseTestDataRegistry(map.get('test_data_registry'));
+  const deletedMessagesMap = parseDeletedMessagesMap(map.get(DELETED_MESSAGES_SETTINGS_KEY));
 
-  return { siteSettings, siteContent, couriers, testDataRegistry };
+  return { siteSettings, siteContent, couriers, testDataRegistry, deletedMessagesMap };
 }
 
 export async function fetchAllAppData(client: SupabaseClient): Promise<FullAppData> {
@@ -1043,7 +1084,9 @@ export async function fetchAllAppData(client: SupabaseClient): Promise<FullAppDa
     const wdr = normalizeWithdrawal(row);
     return { ...wdr, is_test: isExplicitTestWithdrawal(wdr, testDataRegistry) };
   });
-  const messages = (messagesRes.data || []).map(normalizeMessage);
+  const messages = (messagesRes.data || []).map((row: any) =>
+    normalizeMessage(row, publicConfig.deletedMessagesMap)
+  );
 
   return {
     profiles,
@@ -1988,6 +2031,73 @@ export async function sendMessageInDb(
   const { error } = await client.from('messages').insert(row);
   if (error) throw error;
   return normalizeMessage(row);
+}
+
+export async function deleteMessageForMeInDb(
+  client: SupabaseClient,
+  message: Pick<MessageRow, 'id' | 'sender_id' | 'deleted_for'>,
+  currentUserId: string
+): Promise<string[]> {
+  if (!currentUserId) {
+    throw new Error('Sign in required to delete a message.');
+  }
+  if (!message.sender_id || message.sender_id !== currentUserId) {
+    throw new Error('You can only delete your own messages.');
+  }
+
+  // Primary path: update messages.deleted_for column if present in Supabase
+  const { data: existingRow, error: selErr } = await client
+    .from('messages')
+    .select('id, deleted_for')
+    .eq('id', message.id)
+    .maybeSingle();
+
+  const selErrText = `${selErr?.message || ''} ${selErr?.details || ''} ${selErr?.hint || ''}`.toLowerCase();
+  const selMissingCol =
+    Boolean(selErr) &&
+    (selErrText.includes('deleted_for') ||
+      String(selErr?.code || '') === '42703' ||
+      String(selErr?.code || '') === 'PGRST204');
+
+  if (!selErr && existingRow) {
+    const existingList = Array.isArray(existingRow.deleted_for)
+      ? existingRow.deleted_for.map((u: any) => String(u)).filter(Boolean)
+      : [];
+    const nextDeletedFor = Array.from(new Set([...existingList, currentUserId]));
+    const { error: updErr } = await client
+      .from('messages')
+      .update({ deleted_for: nextDeletedFor })
+      .eq('id', message.id);
+    if (!updErr) {
+      return nextDeletedFor;
+    }
+    const updErrText = `${updErr?.message || ''} ${updErr?.details || ''} ${updErr?.hint || ''}`.toLowerCase();
+    const updMissingCol =
+      updErrText.includes('deleted_for') ||
+      String(updErr?.code || '') === '42703' ||
+      String(updErr?.code || '') === 'PGRST204';
+    if (!updMissingCol) {
+      // Fall through to site_settings per-user hidden map if RLS blocks direct message update
+    }
+  } else if (selErr && !selMissingCol) {
+    throw selErr;
+  }
+
+  // Fallback path when deleted_for SQL column is not yet added in Supabase: store per-user hidden marker in site_settings
+  const { data: settingRow, error: setSelErr } = await client
+    .from('site_settings')
+    .select('value')
+    .eq('key', DELETED_MESSAGES_SETTINGS_KEY)
+    .maybeSingle();
+  if (setSelErr) throw setSelErr;
+
+  const map = parseDeletedMessagesMap(settingRow?.value);
+  const nextList = Array.from(
+    new Set([...(map[message.id] || []), ...(message.deleted_for || []), currentUserId])
+  );
+  map[message.id] = nextList;
+  await upsertSiteSetting(client, DELETED_MESSAGES_SETTINGS_KEY, JSON.stringify(map));
+  return nextList;
 }
 
 export async function deleteMessageInDb(client: SupabaseClient, messageId: string): Promise<void> {

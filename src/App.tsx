@@ -36,10 +36,12 @@ import {
 import { initSupabase, getSupabaseClient } from './lib/supabase';
 import {
   approveWithdrawalAtomic,
+  computeAdminPersonalOrderProfit,
   computeOrderProfit,
   computeOrderTotal,
   computeSellerPendingHold,
   computeSellerTotalWithdrawn,
+  createAdminPersonalOrderInDb,
   createOrderWithItemsInDb,
   createProductInDb,
   createWithdrawalInDb,
@@ -59,6 +61,7 @@ import {
   getOrderProfitOwnerId,
   getOrderStatusBadgeClass,
   getOrderTrackingInfo,
+  isAdminPersonalOrder,
   isOrderAssignedToSeller,
   isSafeUrl,
   persistOrderCourierBookingInDb,
@@ -133,6 +136,7 @@ type AdminTab =
   | 'catalog'
   | 'couriers'
   | 'orders'
+  | 'admin-booking'
   | 'resellers'
   | 'payouts'
   | 'users'
@@ -278,6 +282,21 @@ export default function App() {
   const [steadfastBalances, setSteadfastBalances] = useState<Record<string, string>>({});
   const [bookingOrderId, setBookingOrderId] = useState<string | null>(null);
   const [bookingErrors, setBookingErrors] = useState<Record<string, string>>({});
+
+  // Admin: Separate Admin Courier Booking (no catalog needed)
+  const [adminBookingItems, setAdminBookingItems] = useState<Array<{ name: string; qty: string }>>([
+    { name: '', qty: '1' }
+  ]);
+  const [adminBookingSellerCost, setAdminBookingSellerCost] = useState('0');
+  const [adminBookingReceivingPrice, setAdminBookingReceivingPrice] = useState('0');
+  const [adminBookingSellingPrice, setAdminBookingSellingPrice] = useState('0');
+  const [adminBookingAdvancePaid, setAdminBookingAdvancePaid] = useState('0');
+  const [adminBookingZone, setAdminBookingZone] = useState<'inside' | 'outside' | 'free'>('inside');
+  const [adminBookingCourier, setAdminBookingCourier] = useState('Steadfast');
+  const [adminBookingCustomerName, setAdminBookingCustomerName] = useState('');
+  const [adminBookingCustomerPhone, setAdminBookingCustomerPhone] = useState('');
+  const [adminBookingCustomerAddress, setAdminBookingCustomerAddress] = useState('');
+  const [adminBookingNote, setAdminBookingNote] = useState('');
 
   // Admin: Catalogs / Categories one-by-one manager
   const [newCatalogName, setNewCatalogName] = useState('');
@@ -551,6 +570,42 @@ export default function App() {
     return orders.filter((o) => isOrderAssignedToSeller(o, currentUser.id, products));
   }, [orders, currentUser, products]);
 
+  // Admin: Separate personal courier bookings (excluded from seller orders, wallets & payouts)
+  const adminPersonalOrders = useMemo(
+    () => orders.filter((o) => isAdminPersonalOrder(o)),
+    [orders]
+  );
+
+  const adminPersonalTotals = useMemo(() => {
+    let activeCount = 0;
+    let totalSelling = 0;
+    let totalSellerCost = 0;
+    let totalReceiving = 0;
+    let totalCod = 0;
+    let totalAdminProfit = 0;
+    for (const o of adminPersonalOrders) {
+      if (o.status === 'Cancelled' || o.status === 'Returned') continue;
+      activeCount += 1;
+      const selling = Math.max(0, Number(o.adminPersonalMeta?.sellingPrice ?? o.subtotal) || 0);
+      const cost = Math.max(0, Number(o.adminPersonalMeta?.sellerCost) || 0);
+      const receiving = Math.max(0, Number(o.adminPersonalMeta?.receivingPrice) || 0);
+      totalSelling += selling;
+      totalSellerCost += cost;
+      totalReceiving += receiving;
+      totalCod += computeOrderTotal(o);
+      totalAdminProfit += Math.max(0, selling - cost);
+    }
+    return {
+      totalBookings: adminPersonalOrders.length,
+      activeCount,
+      totalSelling,
+      totalSellerCost,
+      totalReceiving,
+      totalCod,
+      totalAdminProfit
+    };
+  }, [adminPersonalOrders]);
+
   const myWithdrawals = useMemo(() => {
     if (!currentUser) return [];
     return withdrawals.filter((w) => w.user_id === currentUser.id);
@@ -695,6 +750,7 @@ export default function App() {
 
   const resolveOrderSellerName = useCallback(
     (order: Order) => {
+      if (isAdminPersonalOrder(order)) return 'Admin (Personal Booking)';
       const ownerId = getOrderProfitOwnerId(order, products, profiles);
       if (!ownerId) return 'Unassigned';
       const p = profiles.find((u) => u.id === ownerId);
@@ -949,6 +1005,92 @@ export default function App() {
       await refreshAllData();
     } catch (err: any) {
       showToast(`Failed to create order: ${err?.message || 'Error'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Admin: Separate Admin Courier Booking (no catalog product required; never touches seller wallets)
+  const handleAdminPlacePersonalBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const client = getSupabaseClient();
+    if (!client || !currentUser || !isAdmin) return;
+
+    const cleanItems = adminBookingItems
+      .map((it) => ({
+        name: it.name.trim(),
+        qty: Math.max(1, Number(it.qty) || 1)
+      }))
+      .filter((it) => Boolean(it.name));
+
+    if (cleanItems.length === 0) {
+      showToast('Enter at least one item name and quantity.');
+      return;
+    }
+
+    const deliveryCharge =
+      adminBookingZone === 'free'
+        ? 0
+        : adminBookingZone === 'inside'
+        ? siteContent.insideDhakaCost
+        : siteContent.outsideDhakaCost;
+    const sellerCost = Math.max(0, Number(adminBookingSellerCost) || 0);
+    const receivingPrice = Math.max(0, Number(adminBookingReceivingPrice) || 0);
+    const sellingPrice = Math.max(0, Number(adminBookingSellingPrice) || 0);
+    const advancePaid = Math.max(0, Number(adminBookingAdvancePaid) || 0);
+    const selectedCourier =
+      adminBookingCourier.trim() ||
+      couriers.find((c) => c.id === siteSettings.defaultCourierId)?.name ||
+      couriers.find((c) => c.name.toLowerCase().includes('steadfast'))?.name ||
+      'Steadfast';
+
+    setBusy(true);
+    try {
+      const created = await createAdminPersonalOrderInDb(client, {
+        items: cleanItems,
+        sellerCost,
+        receivingPrice,
+        sellingPrice,
+        deliveryCharge,
+        deliveryZone: adminBookingZone,
+        advancePaid,
+        courier: selectedCourier,
+        customerName: adminBookingCustomerName,
+        customerPhone: adminBookingCustomerPhone,
+        customerAddress: adminBookingCustomerAddress,
+        giftNote: adminBookingNote
+      });
+      const booking = await bookOrderWithCourier(created, {
+        silent: true,
+        productNote: formatOrderItemsCourierNote(created, products)
+      });
+      const finalOrder = booking.updatedOrder;
+      setOrders((prev) => {
+        const exists = prev.some((o) => o.id === finalOrder.id);
+        return exists
+          ? prev.map((o) => (o.id === finalOrder.id ? finalOrder : o))
+          : [finalOrder, ...prev];
+      });
+      setAdminBookingItems([{ name: '', qty: '1' }]);
+      setAdminBookingSellerCost('0');
+      setAdminBookingReceivingPrice('0');
+      setAdminBookingSellingPrice('0');
+      setAdminBookingAdvancePaid('0');
+      setAdminBookingCustomerName('');
+      setAdminBookingCustomerPhone('');
+      setAdminBookingCustomerAddress('');
+      setAdminBookingNote('');
+      setInspectedOrder(finalOrder);
+      if (booking.booked) {
+        showToast(
+          `Admin booking ${shortOrderCode(created.id)} created & booked with ${finalOrder.courier} (${finalOrder.tracking_id})!`
+        );
+      } else {
+        showToast(`Admin booking ${shortOrderCode(created.id)} saved (Not booked yet — ${booking.message})`);
+      }
+      await refreshAllData();
+    } catch (err: any) {
+      showToast(`Failed to create admin booking: ${err?.message || 'Error'}`);
     } finally {
       setBusy(false);
     }
@@ -1655,6 +1797,7 @@ export default function App() {
     { tab: 'catalog', label: 'Products', icon: Package, badge: products.length },
     { tab: 'couriers', label: 'Couriers', icon: Truck, badge: couriers.length },
     { tab: 'orders', label: 'All Orders', icon: ShoppingBag, badge: orders.length },
+    { tab: 'admin-booking', label: 'Admin Courier Booking', icon: ClipboardList, badge: adminPersonalOrders.length },
     { tab: 'resellers', label: 'Applications', icon: ShieldCheck, badge: pendingSellers.length },
     { tab: 'payouts', label: 'Payouts', icon: Wallet, badge: withdrawals.length },
     { tab: 'users', label: 'Users', icon: Users, badge: profiles.length },
@@ -3375,7 +3518,10 @@ export default function App() {
                       <tbody className="divide-y divide-[#ece5d5]">
                         {orders.map((order) => {
                           const total = computeOrderTotal(order);
-                          const profit = computeOrderProfit(order, products);
+                          const isAdminPersonal = isAdminPersonalOrder(order);
+                          const profit = isAdminPersonal
+                            ? computeAdminPersonalOrderProfit(order)
+                            : computeOrderProfit(order, products);
                           const productNames = getOrderProductNames(order, products);
                           const { consignmentId, trackingUrl } = getOrderTrackingInfo(order);
                           const { currentStage, courierEntered } = resolveOrderFulfilmentStage(
@@ -3387,11 +3533,20 @@ export default function App() {
                           return (
                             <tr key={order.id} className="hover:bg-[#faf7f0]/60">
                               <td className="py-4 px-4 align-top cursor-pointer" onClick={() => setInspectedOrder(order)}>
-                                <span className="font-bold font-mono text-stone-900 block">{shortOrderCode(order.id)}</span>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-bold font-mono text-stone-900">{shortOrderCode(order.id)}</span>
+                                  {isAdminPersonal && (
+                                    <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-bold">
+                                      Admin booking
+                                    </span>
+                                  )}
+                                </div>
                                 <span className="text-xs text-[#0d5c3f] font-semibold block">
                                   {order.courier}
                                 </span>
-                                <span className="text-[11px] text-stone-600">Seller: {resolveOrderSellerName(order)}</span>
+                                <span className="text-[11px] text-stone-600">
+                                  {isAdminPersonal ? 'Admin (Personal)' : `Seller: ${resolveOrderSellerName(order)}`}
+                                </span>
                               </td>
                               <td className="py-4 px-4 align-top cursor-pointer max-w-[220px]" onClick={() => setInspectedOrder(order)}>
                                 {productNames.length > 0 ? (
@@ -3468,7 +3623,9 @@ export default function App() {
                                 <span className="font-bold text-stone-900 block">
                                   Total: ৳{total} | COD: ৳{total}
                                 </span>
-                                <span className="font-bold text-[#0d5c3f] block">Profit: ৳{profit}</span>
+                                <span className="font-bold text-[#0d5c3f] block">
+                                  {isAdminPersonal ? `Admin Profit: ৳${profit}` : `Profit: ৳${profit}`}
+                                </span>
                               </td>
                               <td className="py-4 px-4 align-top">
                                 <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold inline-block ${getOrderStatusBadgeClass(effectiveStatusLabel)}`}>
@@ -3521,6 +3678,472 @@ export default function App() {
                       </tbody>
                     </table>
                   )}
+                </div>
+              </div>
+            )}
+
+            {/* ADMIN: SEPARATE ADMIN COURIER BOOKING (NO CATALOG NEEDED) */}
+            {adminTab === 'admin-booking' && isAdmin && (
+              <div className="space-y-6">
+                <div className="flex flex-wrap justify-between items-center gap-3">
+                  <div>
+                    <h2 className="text-2xl font-bold text-[#083b28]">Admin Courier Booking</h2>
+                    <p className="text-xs text-stone-600">
+                      Book couriers for any free-text item without a catalog product. Accounting stays strictly separate from seller wallets &amp; payouts.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Separate Admin-Only Totals Summary */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="bg-white rounded-3xl border border-[#e6dfd0] border-t-4 border-t-[#0d5c3f] p-5 shadow-sm">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-stone-600">Admin Bookings</span>
+                    <p className="text-2xl font-bold font-mono tabular-nums text-[#083b28] mt-1.5">
+                      {adminPersonalTotals.totalBookings}
+                    </p>
+                    <p className="text-[11px] text-stone-600 mt-1">
+                      {adminPersonalTotals.activeCount} active (excl. Cancelled/Returned)
+                    </p>
+                  </div>
+                  <div className="bg-white rounded-3xl border border-[#e6dfd0] border-t-4 border-t-[#c9a227] p-5 shadow-sm">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-stone-600">Selling / COD Total</span>
+                    <p className="text-2xl font-bold font-mono tabular-nums text-stone-900 mt-1.5">
+                      ৳{adminPersonalTotals.totalSelling}
+                    </p>
+                    <p className="text-[11px] text-stone-600 mt-1 font-mono tabular-nums">
+                      Total COD: ৳{adminPersonalTotals.totalCod}
+                    </p>
+                  </div>
+                  <div className="bg-white rounded-3xl border border-[#e6dfd0] border-t-4 border-t-stone-700 p-5 shadow-sm">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-stone-600">Cost &amp; Receiving</span>
+                    <p className="text-2xl font-bold font-mono tabular-nums text-stone-900 mt-1.5">
+                      ৳{adminPersonalTotals.totalSellerCost}
+                    </p>
+                    <p className="text-[11px] text-stone-600 mt-1 font-mono tabular-nums">
+                      Receiving Total: ৳{adminPersonalTotals.totalReceiving}
+                    </p>
+                  </div>
+                  <div className="bg-white rounded-3xl border border-[#e6dfd0] border-t-4 border-t-emerald-700 p-5 shadow-sm">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-stone-600">Admin Net Profit</span>
+                    <p className="text-2xl font-bold font-mono tabular-nums text-[#0d5c3f] mt-1.5">
+                      ৳{adminPersonalTotals.totalAdminProfit}
+                    </p>
+                    <p className="text-[11px] text-stone-600 mt-1">
+                      Separate from seller balances
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                  {/* Booking Form */}
+                  <div className="lg:col-span-5 bg-white rounded-3xl border border-[#e6dfd0] p-6 shadow-sm space-y-5">
+                    <div>
+                      <h3 className="text-lg font-bold text-[#083b28]">New Admin Courier Booking</h3>
+                      <p className="text-xs text-stone-600">
+                        Auto-books with Steadfast &amp; adds an Admin booking entry to All Orders.
+                      </p>
+                    </div>
+
+                    <form onSubmit={handleAdminPlacePersonalBooking} className="space-y-4">
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs font-semibold text-stone-700">
+                            Items (Free-text, no catalog needed)
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAdminBookingItems((prev) => [...prev, { name: '', qty: '1' }])
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-[#083b28] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" /> Add Item
+                          </button>
+                        </div>
+
+                        <div className="space-y-2">
+                          {adminBookingItems.map((item, idx) => (
+                            <div key={idx} className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                required
+                                value={item.name}
+                                onChange={(e) =>
+                                  setAdminBookingItems((prev) =>
+                                    prev.map((row, rIdx) =>
+                                      rIdx === idx ? { ...row, name: e.target.value } : row
+                                    )
+                                  )
+                                }
+                                placeholder={`Item ${idx + 1} name (e.g. Custom Gift Box)`}
+                                className="flex-1 min-w-0 px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
+                              />
+                              <input
+                                type="number"
+                                min={1}
+                                required
+                                value={item.qty}
+                                onChange={(e) =>
+                                  setAdminBookingItems((prev) =>
+                                    prev.map((row, rIdx) =>
+                                      rIdx === idx ? { ...row, qty: e.target.value } : row
+                                    )
+                                  )
+                                }
+                                title="Quantity"
+                                className="w-20 px-2.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums text-center focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
+                              />
+                              {adminBookingItems.length > 1 && (
+                                <button
+                                  type="button"
+                                  aria-label="Remove item"
+                                  onClick={() =>
+                                    setAdminBookingItems((prev) =>
+                                      prev.filter((_, rIdx) => rIdx !== idx)
+                                    )
+                                  }
+                                  className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer shrink-0"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-stone-700 mb-1">
+                            Seller Cost (৳)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            required
+                            value={adminBookingSellerCost}
+                            onChange={(e) => setAdminBookingSellerCost(e.target.value)}
+                            className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-stone-700 mb-1">
+                            Receiving Price (৳)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            required
+                            value={adminBookingReceivingPrice}
+                            onChange={(e) => setAdminBookingReceivingPrice(e.target.value)}
+                            className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-stone-700 mb-1">
+                            Selling Price (৳)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            required
+                            value={adminBookingSellingPrice}
+                            onChange={(e) => setAdminBookingSellingPrice(e.target.value)}
+                            className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-stone-700 mb-1">
+                            Delivery Zone
+                          </label>
+                          <select
+                            value={adminBookingZone}
+                            onChange={(e) =>
+                              setAdminBookingZone(e.target.value as 'inside' | 'outside' | 'free')
+                            }
+                            className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
+                          >
+                            <option value="inside">Inside Dhaka (৳{siteContent.insideDhakaCost})</option>
+                            <option value="outside">Outside Dhaka (৳{siteContent.outsideDhakaCost})</option>
+                            <option value="free">Free Delivery (৳0)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-stone-700 mb-1">
+                            Advance Paid (৳)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={adminBookingAdvancePaid}
+                            onChange={(e) => setAdminBookingAdvancePaid(e.target.value)}
+                            className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-stone-700 mb-1">Courier</label>
+                        <select
+                          value={adminBookingCourier}
+                          onChange={(e) => setAdminBookingCourier(e.target.value)}
+                          className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
+                        >
+                          {couriers.map((c) => (
+                            <option key={c.id} value={c.name}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="gold-hairline my-1" />
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-stone-700 mb-1">
+                            Customer Name
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={adminBookingCustomerName}
+                            onChange={(e) => setAdminBookingCustomerName(e.target.value)}
+                            placeholder="Customer full name"
+                            className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-stone-700 mb-1">
+                            Customer Phone
+                          </label>
+                          <input
+                            type="tel"
+                            required
+                            value={adminBookingCustomerPhone}
+                            onChange={(e) => setAdminBookingCustomerPhone(e.target.value)}
+                            placeholder="01XXXXXXXXX"
+                            className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-stone-700 mb-1">
+                          Delivery Address
+                        </label>
+                        <textarea
+                          rows={2}
+                          required
+                          value={adminBookingCustomerAddress}
+                          onChange={(e) => setAdminBookingCustomerAddress(e.target.value)}
+                          placeholder="House, Road, Area, District"
+                          className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-stone-700 mb-1">
+                          Note (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={adminBookingNote}
+                          onChange={(e) => setAdminBookingNote(e.target.value)}
+                          placeholder="Optional parcel instructions"
+                          className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
+                        />
+                      </div>
+
+                      {(() => {
+                        const del =
+                          adminBookingZone === 'free'
+                            ? 0
+                            : adminBookingZone === 'inside'
+                            ? siteContent.insideDhakaCost
+                            : siteContent.outsideDhakaCost;
+                        const sPrice = Math.max(0, Number(adminBookingSellingPrice) || 0);
+                        const sCost = Math.max(0, Number(adminBookingSellerCost) || 0);
+                        const rPrice = Math.max(0, Number(adminBookingReceivingPrice) || 0);
+                        const adv = Math.max(0, Number(adminBookingAdvancePaid) || 0);
+                        const cod = Math.max(0, sPrice + del - adv);
+                        const netProfit = Math.max(0, sPrice - sCost);
+                        return (
+                          <div className="p-4 rounded-2xl bg-[#faf7f0] border border-[#e5d39b] space-y-1.5 text-xs font-mono tabular-nums">
+                            <div className="flex justify-between">
+                              <span className="text-stone-600 font-sans">Selling Price (Subtotal):</span>
+                              <span className="font-semibold text-stone-900">৳{sPrice}</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-stone-600 font-sans">Delivery Charge:</span>
+                              <span className="font-semibold text-stone-900">৳{del}</span>
+                            </div>
+                            {adv > 0 && (
+                              <div className="flex justify-between">
+                                <span className="text-stone-600 font-sans">Advance Paid:</span>
+                                <span className="font-semibold text-stone-900">-৳{adv}</span>
+                              </div>
+                            )}
+                            <div className="flex justify-between pt-1.5 border-t border-[#e5d39b] text-sm">
+                              <span className="font-bold font-sans text-[#0d5c3f]">Total / COD:</span>
+                              <span className="font-bold text-[#0d5c3f]">৳{cod}</span>
+                            </div>
+                            <div className="flex justify-between text-stone-700 pt-1">
+                              <span className="font-sans">Seller Cost / Receiving:</span>
+                              <span>৳{sCost} / ৳{rPrice}</span>
+                            </div>
+                            <div className="flex justify-between text-[#083b28] font-bold">
+                              <span className="font-sans">Admin Net Profit:</span>
+                              <span>৳{netProfit}</span>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="w-full py-3 bg-[#0d5c3f] hover:bg-[#09442e] disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md cursor-pointer"
+                      >
+                        {busy ? 'Creating & Booking...' : 'Create & Book Courier'}
+                      </button>
+                    </form>
+                  </div>
+
+                  {/* Separate Admin Bookings List */}
+                  <div className="lg:col-span-7 bg-white rounded-3xl border border-[#e6dfd0] overflow-x-auto shadow-sm">
+                    <div className="px-5 py-4 border-b border-[#ece5d5] flex items-center justify-between gap-2">
+                      <h3 className="text-base font-bold text-[#083b28]">
+                        Admin Courier Bookings ({adminPersonalOrders.length})
+                      </h3>
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-bold">
+                        Admin Only
+                      </span>
+                    </div>
+                    {adminPersonalOrders.length === 0 ? (
+                      <div className="p-10 text-center text-sm text-stone-600">
+                        No separate admin courier bookings yet.
+                      </div>
+                    ) : (
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-[#faf7f0] border-b border-[#ece5d5] text-[10px] uppercase font-bold text-stone-700">
+                            <th className="py-3 px-4">Order</th>
+                            <th className="py-3 px-4">Items</th>
+                            <th className="py-3 px-4">Consignment</th>
+                            <th className="py-3 px-4">COD &amp; Admin Profit</th>
+                            <th className="py-3 px-4">Status</th>
+                            <th className="py-3 px-4 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#ece5d5]">
+                          {adminPersonalOrders.map((order) => {
+                            const cod = computeOrderTotal(order);
+                            const admProfit = computeAdminPersonalOrderProfit(order);
+                            const names = getOrderProductNames(order, products);
+                            const { consignmentId, trackingUrl } = getOrderTrackingInfo(order);
+                            const { currentStage } = resolveOrderFulfilmentStage(
+                              order,
+                              liveCourierMap[order.id]
+                            );
+                            const isTerminal = order.status === 'Cancelled' || order.status === 'Returned';
+                            const effectiveStage = isTerminal ? order.status : currentStage;
+                            return (
+                              <tr key={order.id} className="hover:bg-[#faf7f0]/60">
+                                <td className="py-3.5 px-4 align-top cursor-pointer" onClick={() => setInspectedOrder(order)}>
+                                  <span className="font-bold font-mono text-stone-900 block">
+                                    {shortOrderCode(order.id)}
+                                  </span>
+                                  <span className="text-[11px] text-[#0d5c3f] font-semibold block">
+                                    {order.courier}
+                                  </span>
+                                  <span className="text-[11px] text-stone-600 block">
+                                    {order.customerName}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4 align-top cursor-pointer" onClick={() => setInspectedOrder(order)}>
+                                  {names.map((n, i) => (
+                                    <span key={i} className="font-semibold text-stone-900 block">
+                                      {n}
+                                    </span>
+                                  ))}
+                                </td>
+                                <td className="py-3.5 px-4 align-top">
+                                  {consignmentId || trackingUrl ? (
+                                    <div className="space-y-0.5 font-mono">
+                                      <span className="font-bold text-stone-900 block">
+                                        {consignmentId || '—'}
+                                      </span>
+                                      {trackingUrl && (
+                                        <a
+                                          href={trackingUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 text-[#0d5c3f] underline font-sans font-semibold"
+                                        >
+                                          Track <ExternalLink className="w-3 h-3" />
+                                        </a>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div className="space-y-1">
+                                      <span className="text-stone-500 italic block">Not booked yet</span>
+                                      {(!order.courier || order.courier.toLowerCase().includes('steadfast')) && (
+                                        <button
+                                          type="button"
+                                          disabled={bookingOrderId === order.id}
+                                          onClick={() => void handleBookCourier(order)}
+                                          className="px-2 py-1 rounded-lg bg-[#c9a227] hover:bg-[#b08d1f] text-white text-[10px] font-semibold inline-flex items-center gap-1"
+                                        >
+                                          <Truck className="w-3 h-3" /> Book
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-3.5 px-4 align-top font-mono tabular-nums">
+                                  <span className="font-bold text-stone-900 block">COD: ৳{cod}</span>
+                                  <span className="text-[11px] text-stone-600 block">
+                                    Cost: ৳{order.adminPersonalMeta?.sellerCost ?? 0} | Recv: ৳{order.adminPersonalMeta?.receivingPrice ?? 0}
+                                  </span>
+                                  <span className="font-bold text-[#0d5c3f] block">
+                                    Admin Profit: ৳{admProfit}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4 align-top">
+                                  <span className={`px-2 py-0.5 rounded-md font-semibold inline-block ${getOrderStatusBadgeClass(effectiveStage)}`}>
+                                    {effectiveStage}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4 align-top text-right">
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditOrderModal(order)}
+                                      className="px-2.5 py-1 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-900 font-semibold"
+                                    >
+                                      Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => setPendingDelete({ kind: 'order', order })}
+                                      className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 font-semibold"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
                 </div>
               </div>
             )}

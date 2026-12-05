@@ -74,6 +74,19 @@ export interface OrderItem {
   price: number;
 }
 
+export interface AdminPersonalItem {
+  name: string;
+  qty: number;
+}
+
+export interface AdminPersonalOrderMeta {
+  items: AdminPersonalItem[];
+  sellerCost: number;
+  receivingPrice: number;
+  sellingPrice: number;
+  deliveryZone?: 'inside' | 'outside' | 'free';
+}
+
 export interface Order {
   id: string;
   buyer_id: string | null;
@@ -99,6 +112,8 @@ export interface Order {
   giftNote: string;
   advancePaid: number;
   is_test?: boolean;
+  is_admin_personal?: boolean;
+  adminPersonalMeta?: AdminPersonalOrderMeta | null;
 }
 
 export interface WithdrawalRequest {

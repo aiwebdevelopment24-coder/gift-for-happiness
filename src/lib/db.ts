@@ -4,6 +4,8 @@ import {
   DEFAULT_COURIERS,
   DEFAULT_SITE_CONTENT,
   DEFAULT_SITE_SETTINGS,
+  type AdminPersonalItem,
+  type AdminPersonalOrderMeta,
   type ApprovalStatus,
   type CourierOption,
   type MessageRow,
@@ -144,12 +146,61 @@ export function serializeProductImages(uploadedUrl: string, driveLink: string): 
   return '';
 }
 
+function encodeAdminPersonalMeta(meta: AdminPersonalOrderMeta): string {
+  const cleanItems: AdminPersonalItem[] = (meta.items || [])
+    .map((it) => ({
+      name: String(it.name || '').trim(),
+      qty: Math.max(1, Number(it.qty) || 1)
+    }))
+    .filter((it) => Boolean(it.name));
+  const payload: AdminPersonalOrderMeta = {
+    items: cleanItems,
+    sellerCost: Math.max(0, Number(meta.sellerCost) || 0),
+    receivingPrice: Math.max(0, Number(meta.receivingPrice) || 0),
+    sellingPrice: Math.max(0, Number(meta.sellingPrice) || 0),
+    deliveryZone: meta.deliveryZone
+  };
+  return `AdminMeta:${encodeURIComponent(JSON.stringify(payload))}`;
+}
+
+function decodeAdminPersonalMeta(rawSegment: string): AdminPersonalOrderMeta | null {
+  try {
+    const encoded = rawSegment.replace(/^adminmeta:\s*/i, '').trim();
+    if (!encoded) return null;
+    const parsed = JSON.parse(decodeURIComponent(encoded));
+    if (!parsed || typeof parsed !== 'object') return null;
+    const items: AdminPersonalItem[] = Array.isArray(parsed.items)
+      ? parsed.items
+          .map((it: any) => ({
+            name: String(it?.name || '').trim(),
+            qty: Math.max(1, Number(it?.qty) || 1)
+          }))
+          .filter((it: AdminPersonalItem) => Boolean(it.name))
+      : [];
+    return {
+      items,
+      sellerCost: Math.max(0, Number(parsed.sellerCost) || 0),
+      receivingPrice: Math.max(0, Number(parsed.receivingPrice) || 0),
+      sellingPrice: Math.max(0, Number(parsed.sellingPrice) || 0),
+      deliveryZone:
+        parsed.deliveryZone === 'inside' ||
+        parsed.deliveryZone === 'outside' ||
+        parsed.deliveryZone === 'free'
+          ? parsed.deliveryZone
+          : undefined
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function formatOrderAddress(
   customerName: string,
   customerPhone: string,
   customerAddress: string,
   giftNote?: string,
-  riderPhone?: string
+  riderPhone?: string,
+  adminMeta?: AdminPersonalOrderMeta | null
 ): string {
   const parts = [
     (customerName || 'Customer').trim(),
@@ -164,6 +215,9 @@ export function formatOrderAddress(
   if (rider) {
     parts.push(`RiderPhone: ${rider}`);
   }
+  if (adminMeta) {
+    parts.push(encodeAdminPersonalMeta(adminMeta));
+  }
   return parts.join(' | ');
 }
 
@@ -173,21 +227,31 @@ export function parseOrderAddress(raw: string | null | undefined): {
   customerAddress: string;
   giftNote: string;
   riderPhone: string;
+  adminPersonalMeta: AdminPersonalOrderMeta | null;
 } {
   const str = (raw || '').trim();
   if (!str) {
-    return { customerName: 'Customer', customerPhone: '', customerAddress: '', giftNote: '', riderPhone: '' };
+    return {
+      customerName: 'Customer',
+      customerPhone: '',
+      customerAddress: '',
+      giftNote: '',
+      riderPhone: '',
+      adminPersonalMeta: null
+    };
   }
   const parts = str.split(' | ').map((s) => s.trim());
   if (parts.length >= 3) {
     const notePart = parts.slice(3).find((p) => p.toLowerCase().startsWith('note:'));
     const riderPart = parts.slice(3).find((p) => p.toLowerCase().startsWith('riderphone:'));
+    const adminMetaPart = parts.slice(3).find((p) => p.toLowerCase().startsWith('adminmeta:'));
     return {
       customerName: parts[0] || 'Customer',
       customerPhone: parts[1] || '',
       customerAddress: parts[2] || '',
       giftNote: notePart ? notePart.replace(/^note:\s*/i, '').trim() : '',
-      riderPhone: riderPart ? riderPart.replace(/^riderphone:\s*/i, '').trim() : ''
+      riderPhone: riderPart ? riderPart.replace(/^riderphone:\s*/i, '').trim() : '',
+      adminPersonalMeta: adminMetaPart ? decodeAdminPersonalMeta(adminMetaPart) : null
     };
   }
   return {
@@ -195,7 +259,8 @@ export function parseOrderAddress(raw: string | null | undefined): {
     customerPhone: '',
     customerAddress: str,
     giftNote: '',
-    riderPhone: ''
+    riderPhone: '',
+    adminPersonalMeta: null
   };
 }
 
@@ -217,7 +282,19 @@ export function computeOrderTotal(order: Pick<Order, 'subtotal' | 'delivery_char
   return Math.max(0, sub + del - adv);
 }
 
+export function isAdminPersonalOrder(order: Pick<Order, 'is_admin_personal' | 'adminPersonalMeta'>): boolean {
+  return Boolean(order.is_admin_personal || order.adminPersonalMeta);
+}
+
+export function computeAdminPersonalOrderProfit(order: Order): number {
+  if (!isAdminPersonalOrder(order)) return 0;
+  const selling = Math.max(0, Number(order.adminPersonalMeta?.sellingPrice ?? order.subtotal) || 0);
+  const sellerCost = Math.max(0, Number(order.adminPersonalMeta?.sellerCost) || 0);
+  return Math.max(0, selling - sellerCost);
+}
+
 export function computeOrderProfit(order: Order, products: Product[]): number {
+  if (isAdminPersonalOrder(order)) return 0;
   if (!order.items || order.items.length === 0) return 0;
   return order.items.reduce((sum, item) => {
     const product = products.find((p) => p.id === item.product_id);
@@ -234,6 +311,7 @@ export function computeOrderProfit(order: Order, products: Product[]): number {
 }
 
 export function getOrderAssignedSellerIds(order: Order, products: Product[]): string[] {
+  if (isAdminPersonalOrder(order)) return [];
   const ids = new Set<string>();
   for (const item of order.items || []) {
     const product = products.find((p) => p.id === item.product_id);
@@ -248,7 +326,7 @@ export function getOrderAssignedSellerIds(order: Order, products: Product[]): st
 }
 
 export function isOrderAssignedToSeller(order: Order, sellerId: string, products: Product[]): boolean {
-  if (!sellerId) return false;
+  if (!sellerId || isAdminPersonalOrder(order)) return false;
   if (order.buyer_id === sellerId) return true;
   return (order.items || []).some((item) => {
     const product = products.find((p) => p.id === item.product_id);
@@ -257,6 +335,7 @@ export function isOrderAssignedToSeller(order: Order, sellerId: string, products
 }
 
 export function getOrderProfitOwnerId(order: Order, products: Product[], profiles: Profile[]): string | null {
+  if (isAdminPersonalOrder(order)) return null;
   if (order.buyer_id) {
     const buyerProfile = profiles.find((p) => p.id === order.buyer_id);
     if (!buyerProfile || buyerProfile.role === 'seller') {
@@ -315,13 +394,22 @@ export function shortWithdrawalCode(id: string): string {
 }
 
 export function getOrderProductNames(order: Order, products: Product[]): string[] {
-  if (!order.items || order.items.length === 0) return [];
-  return order.items.map((item) => {
-    const prod = products.find((p) => p.id === item.product_id);
-    const title = prod?.title || 'Product';
-    const qty = Math.max(1, Number(item.qty) || 1);
-    return `${title} × ${qty}`;
-  });
+  if (order.items && order.items.length > 0) {
+    return order.items.map((item) => {
+      const prod = products.find((p) => p.id === item.product_id);
+      const title = prod?.title || 'Product';
+      const qty = Math.max(1, Number(item.qty) || 1);
+      return `${title} × ${qty}`;
+    });
+  }
+  if (order.adminPersonalMeta?.items && order.adminPersonalMeta.items.length > 0) {
+    return order.adminPersonalMeta.items.map((it) => {
+      const title = String(it.name || '').trim() || 'Item';
+      const qty = Math.max(1, Number(it.qty) || 1);
+      return `${title} × ${qty}`;
+    });
+  }
+  return [];
 }
 
 export function formatOrderItemsCourierNote(order: Order, products: Product[]): string {
@@ -579,6 +667,7 @@ function normalizeOrder(row: any, allItems: OrderItem[]): Order {
   const rawTrackingUrl = String(row.tracking_url || row.tracking_link || row.trackingUrl || '').trim();
   const safeTrackingUrl = rawTrackingUrl && isSafeUrl(rawTrackingUrl) ? rawTrackingUrl : '';
 
+  const isAdminPersonal = row.is_admin_personal === true || Boolean(parsedAddr.adminPersonalMeta);
   const baseOrder: Order = {
     id: String(row.id),
     buyer_id: row.buyer_id ? String(row.buyer_id) : null,
@@ -600,7 +689,9 @@ function normalizeOrder(row: any, allItems: OrderItem[]): Order {
     customerAddress: parsedAddr.customerAddress,
     giftNote: parsedAddr.giftNote,
     advancePaid,
-    is_test: row.is_test === true
+    is_test: row.is_test === true,
+    is_admin_personal: isAdminPersonal,
+    adminPersonalMeta: parsedAddr.adminPersonalMeta || null
   };
 
   const resolvedTracking = getOrderTrackingInfo(baseOrder);
@@ -1275,6 +1366,117 @@ export async function createOrderWithItemInDb(
   });
 }
 
+export async function createAdminPersonalOrderInDb(
+  client: SupabaseClient,
+  input: {
+    items: AdminPersonalItem[];
+    sellerCost: number;
+    receivingPrice: number;
+    sellingPrice: number;
+    deliveryCharge: number;
+    deliveryZone?: 'inside' | 'outside' | 'free';
+    advancePaid: number;
+    courier: string;
+    trackingId?: string;
+    customerName: string;
+    customerPhone: string;
+    customerAddress: string;
+    giftNote?: string;
+    status?: OrderStatus;
+    is_test?: boolean;
+  }
+): Promise<Order> {
+  const cleanItems: AdminPersonalItem[] = (input.items || [])
+    .map((it) => ({
+      name: String(it.name || '').trim(),
+      qty: Math.max(1, Number(it.qty) || 1)
+    }))
+    .filter((it) => Boolean(it.name));
+  if (cleanItems.length === 0) {
+    throw new Error('Enter at least one item name and quantity.');
+  }
+
+  const sellerCost = Math.max(0, Number(input.sellerCost) || 0);
+  const receivingPrice = Math.max(0, Number(input.receivingPrice) || 0);
+  const sellingPrice = Math.max(0, Number(input.sellingPrice) || 0);
+  const subtotal = sellingPrice;
+  const delivery_charge = Math.max(0, Number(input.deliveryCharge) || 0);
+  const advancePaid = Math.max(0, Number(input.advancePaid) || 0);
+  const total = Math.max(0, subtotal + delivery_charge - advancePaid);
+  const status: OrderStatus = input.status || 'Order Received';
+  const orderId = generateUuid();
+  const createdAt = new Date().toISOString();
+
+  const adminMeta: AdminPersonalOrderMeta = {
+    items: cleanItems,
+    sellerCost,
+    receivingPrice,
+    sellingPrice,
+    deliveryZone: input.deliveryZone
+  };
+
+  const formattedAddress = formatOrderAddress(
+    input.customerName,
+    input.customerPhone,
+    input.customerAddress,
+    input.giftNote,
+    undefined,
+    adminMeta
+  );
+  const paymentMethod = formatPaymentMethod(advancePaid);
+
+  const baseRow = {
+    id: orderId,
+    buyer_id: null,
+    total,
+    subtotal,
+    delivery_charge,
+    courier: (input.courier || 'Steadfast').trim() || 'Steadfast',
+    tracking_id: String(input.trackingId || '').trim(),
+    status,
+    payment_method: paymentMethod,
+    address: formattedAddress,
+    created_at: createdAt
+  };
+
+  // Write is_admin_personal: true if column exists; gracefully fall back if SQL migration hasn't run yet
+  let insertErr: any = null;
+  const { error: firstErr } = await client
+    .from('orders')
+    .insert({ ...baseRow, is_admin_personal: true });
+  insertErr = firstErr;
+  if (insertErr) {
+    const errText = `${insertErr?.message || ''} ${insertErr?.details || ''} ${insertErr?.hint || ''}`.toLowerCase();
+    if (errText.includes('is_admin_personal') || String(insertErr?.code || '') === 'PGRST204') {
+      const { error: retryErr } = await client.from('orders').insert(baseRow);
+      insertErr = retryErr;
+    }
+  }
+  if (insertErr) throw insertErr;
+
+  // Admin personal orders NEVER touch any seller wallet
+  const createdOrder = normalizeOrder({ ...baseRow, is_admin_personal: true }, []);
+  const orderReason =
+    input.is_test === true
+      ? 'Created with is_test = true'
+      : hasTestMarker(createdOrder.customerName)
+      ? 'Created with TEST in customer name'
+      : hasTestMarker(createdOrder.customerPhone)
+      ? 'Created with TEST in customer phone'
+      : hasTestMarker(createdOrder.giftNote)
+      ? 'Created with TEST in note'
+      : '';
+  if (orderReason) {
+    createdOrder.is_test = true;
+    try {
+      await registerTestIdInDb(client, 'orders', createdOrder.id, orderReason);
+    } catch {
+      // Non-fatal
+    }
+  }
+  return createdOrder;
+}
+
 function walletBucketForStatus(status: OrderStatus): 'available' | 'pending' | 'none' {
   if (status === 'Delivered') return 'available';
   if (status === 'Cancelled' || status === 'Returned') return 'none';
@@ -1292,12 +1494,33 @@ export async function updateOrderWithWalletSync(
   const delivery_charge = Math.max(0, Number(updatedOrder.delivery_charge) || 0);
   const advancePaid = Math.max(0, Number(updatedOrder.advancePaid) || 0);
   const total = Math.max(0, subtotal + delivery_charge - advancePaid);
+  const nextAdminMeta: AdminPersonalOrderMeta | null = isAdminPersonalOrder(updatedOrder)
+    ? {
+        items: updatedOrder.adminPersonalMeta?.items || previousOrder.adminPersonalMeta?.items || [],
+        sellerCost: Math.max(
+          0,
+          Number(updatedOrder.adminPersonalMeta?.sellerCost ?? previousOrder.adminPersonalMeta?.sellerCost ?? 0) || 0
+        ),
+        receivingPrice: Math.max(
+          0,
+          Number(
+            updatedOrder.adminPersonalMeta?.receivingPrice ??
+              previousOrder.adminPersonalMeta?.receivingPrice ??
+              0
+          ) || 0
+        ),
+        sellingPrice: subtotal,
+        deliveryZone:
+          updatedOrder.adminPersonalMeta?.deliveryZone ?? previousOrder.adminPersonalMeta?.deliveryZone
+      }
+    : null;
   const formattedAddress = formatOrderAddress(
     updatedOrder.customerName,
     updatedOrder.customerPhone,
     updatedOrder.customerAddress,
     updatedOrder.giftNote,
-    updatedOrder.riderPhone
+    updatedOrder.riderPhone,
+    nextAdminMeta
   );
   const payment_method = formatPaymentMethod(advancePaid);
 

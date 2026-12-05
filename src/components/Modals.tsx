@@ -24,12 +24,14 @@ import {
 } from '../types';
 import {
   FULFILMENT_TIMELINE_STAGES,
+  computeAdminPersonalOrderProfit,
   computeOrderProfit,
   computeOrderTotal,
   convertDriveLinkToImageUrl,
   getOrderProductNames,
   getOrderStatusBadgeClass,
   getOrderTrackingInfo,
+  isAdminPersonalOrder,
   isGoogleDriveUrl,
   resolveOrderFulfilmentStage,
   serializeProductImages,
@@ -376,6 +378,8 @@ export function OrderInspectionModal({
   const isTerminalNegative = order.status === 'Cancelled' || order.status === 'Returned';
   const displayStatusBadge = isTerminalNegative ? order.status : currentStage;
   const itemSummaryText = getOrderProductNames(order, products).join(' — ');
+  const isAdminPersonal = isAdminPersonalOrder(order);
+  const adminPersonalProfit = computeAdminPersonalOrderProfit(order);
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
@@ -387,9 +391,14 @@ export function OrderInspectionModal({
               <span className={`px-3 py-1 rounded-lg text-xs font-semibold ${getOrderStatusBadgeClass(displayStatusBadge)}`}>
                 {displayStatusBadge}
               </span>
+              {isAdminPersonal && (
+                <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-200 text-xs font-bold">
+                  Admin booking
+                </span>
+              )}
             </div>
             <p className="text-xs text-stone-600 mt-1">
-              Created {new Date(order.created_at).toLocaleString()} • Assigned Seller: {sellerName}
+              Created {new Date(order.created_at).toLocaleString()} • {isAdminPersonal ? 'Admin Personal Booking (Separate Accounting)' : `Assigned Seller: ${sellerName}`}
             </p>
           </div>
           <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-[#f4efe4] text-stone-700">
@@ -462,16 +471,25 @@ export function OrderInspectionModal({
             <p className="font-mono tabular-nums text-stone-800">Subtotal: ৳{order.subtotal} + Delivery: ৳{order.delivery_charge}</p>
             {order.advancePaid > 0 && <p className="font-mono tabular-nums text-stone-800">Advance Paid: -৳{order.advancePaid}</p>}
             <p className="font-mono tabular-nums font-bold text-stone-900">Total / COD: ৳{computedTotal}</p>
-            <p className="font-mono tabular-nums font-bold text-[#0d5c3f]">Seller Profit: ৳{profit}</p>
+            {isAdminPersonal ? (
+              <>
+                <p className="font-mono tabular-nums text-stone-700">
+                  Seller Cost: ৳{order.adminPersonalMeta?.sellerCost ?? 0} • Receiving Price: ৳{order.adminPersonalMeta?.receivingPrice ?? 0}
+                </p>
+                <p className="font-mono tabular-nums font-bold text-[#0d5c3f]">
+                  Admin Net Profit: ৳{adminPersonalProfit}
+                </p>
+              </>
+            ) : (
+              <p className="font-mono tabular-nums font-bold text-[#0d5c3f]">Seller Profit: ৳{profit}</p>
+            )}
           </div>
         </div>
 
         <div className="space-y-2">
           <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">Order Items</h4>
           <div className="divide-y divide-[#ece5d5] border border-[#e6dfd0] rounded-2xl overflow-hidden">
-            {order.items.length === 0 ? (
-              <div className="p-4 text-xs text-stone-600">No item rows linked.</div>
-            ) : (
+            {order.items.length > 0 ? (
               order.items.map((item) => {
                 const prod = products.find((p) => p.id === item.product_id);
                 const qty = Math.max(1, Number(item.qty) || 1);
@@ -493,6 +511,32 @@ export function OrderInspectionModal({
                   </div>
                 );
               })
+            ) : order.adminPersonalMeta?.items && order.adminPersonalMeta.items.length > 0 ? (
+              order.adminPersonalMeta.items.map((customItem, idx) => {
+                const qty = Math.max(1, Number(customItem.qty) || 1);
+                return (
+                  <div key={`${customItem.name}-${idx}`} className="p-3.5 flex items-center justify-between gap-3 text-sm bg-white">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Package className="w-4 h-4 text-[#c9a227] shrink-0" />
+                      <div className="min-w-0">
+                        <span className="font-semibold text-stone-900 block truncate">
+                          {customItem.name} × {qty}
+                        </span>
+                        <span className="text-[11px] text-amber-800 font-semibold block">
+                          Admin booking (no catalog item)
+                        </span>
+                      </div>
+                    </div>
+                    {idx === 0 && (
+                      <span className="font-mono tabular-nums font-bold text-stone-900 shrink-0">
+                        ৳{order.subtotal}
+                      </span>
+                    )}
+                  </div>
+                );
+              })
+            ) : (
+              <div className="p-4 text-xs text-stone-600">No item rows linked.</div>
             )}
           </div>
         </div>
@@ -911,11 +955,14 @@ export function EditOrderModal({
   onClose: () => void;
   onSave: (updated: Order) => Promise<void>;
 }) {
+  const isAdminPersonal = isAdminPersonalOrder(order);
   const [customerName, setCustomerName] = useState(order.customerName);
   const [customerPhone, setCustomerPhone] = useState(order.customerPhone);
   const [customerAddress, setCustomerAddress] = useState(order.customerAddress);
   const [giftNote, setGiftNote] = useState(order.giftNote);
   const [riderPhone, setRiderPhone] = useState(order.riderPhone || '');
+  const [sellerCost, setSellerCost] = useState(String(order.adminPersonalMeta?.sellerCost ?? 0));
+  const [receivingPrice, setReceivingPrice] = useState(String(order.adminPersonalMeta?.receivingPrice ?? 0));
   const [itemPrices, setItemPrices] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
     for (const item of order.items) {
@@ -931,6 +978,8 @@ export function EditOrderModal({
   const [status, setStatus] = useState<OrderStatus>(order.status);
 
   const numericSubtotal = Math.max(0, Number(subtotal) || 0);
+  const numericSellerCost = Math.max(0, Number(sellerCost) || 0);
+  const numericReceivingPrice = Math.max(0, Number(receivingPrice) || 0);
   const liveTotal = Math.max(0, numericSubtotal + (Number(deliveryCharge) || 0) - (Number(advancePaid) || 0));
 
   const resolvedItemsForPreview = order.items.map((item) => {
@@ -939,10 +988,12 @@ export function EditOrderModal({
     return { ...item, price: parsed };
   });
 
-  const liveProfit = computeOrderProfit(
-    { ...order, subtotal: numericSubtotal, items: resolvedItemsForPreview },
-    products
-  );
+  const liveProfit = isAdminPersonal
+    ? Math.max(0, numericSubtotal - numericSellerCost)
+    : computeOrderProfit(
+        { ...order, subtotal: numericSubtotal, items: resolvedItemsForPreview },
+        products
+      );
 
   const handleSubtotalChange = (val: string) => {
     setSubtotal(val);
@@ -979,6 +1030,15 @@ export function EditOrderModal({
     await onSave({
       ...order,
       items: updatedItems,
+      adminPersonalMeta: isAdminPersonal
+        ? {
+            items: order.adminPersonalMeta?.items || [],
+            sellerCost: numericSellerCost,
+            receivingPrice: numericReceivingPrice,
+            sellingPrice: numericSubtotal,
+            deliveryZone: order.adminPersonalMeta?.deliveryZone
+          }
+        : order.adminPersonalMeta,
       customerName: customerName.trim(),
       customerPhone: customerPhone.trim(),
       customerAddress: customerAddress.trim(),
@@ -1097,14 +1157,41 @@ export function EditOrderModal({
             </div>
           </div>
 
+          {isAdminPersonal && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Seller Cost (৳)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={sellerCost}
+                  onChange={(e) => setSellerCost(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">Receiving Price (৳)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={receivingPrice}
+                  onChange={(e) => setReceivingPrice(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
+                />
+              </div>
+            </div>
+          )}
+
           <div className="p-3 rounded-xl bg-[#faf7f0] border border-[#e6dfd0] space-y-1 text-xs font-mono tabular-nums">
             <div className="flex justify-between items-center">
               <span className="text-stone-600 font-sans">Computed Total / COD:</span>
               <span className="font-bold text-base text-[#0d5c3f]">৳{liveTotal}</span>
             </div>
-            {products.length > 0 && (
+            {(products.length > 0 || isAdminPersonal) && (
               <div className="flex justify-between items-center">
-                <span className="text-stone-600 font-sans">Seller Profit:</span>
+                <span className="text-stone-600 font-sans">
+                  {isAdminPersonal ? 'Admin Net Profit:' : 'Seller Profit:'}
+                </span>
                 <span className="font-bold text-[#083b28]">৳{liveProfit}</span>
               </div>
             )}

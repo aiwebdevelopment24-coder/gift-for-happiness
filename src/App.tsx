@@ -283,6 +283,7 @@ export default function App() {
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
   const [messages, setMessages] = useState<MessageRow[]>([]);
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
+  const [siteSettingsLoaded, setSiteSettingsLoaded] = useState(false);
   const [siteContent, setSiteContent] = useState<SiteContent>(DEFAULT_SITE_CONTENT);
   const [couriers, setCouriers] = useState<CourierOption[]>(DEFAULT_COURIERS);
   const [testDataRegistry, setTestDataRegistry] = useState<TestDataRegistry>(EMPTY_TEST_DATA_REGISTRY);
@@ -459,6 +460,7 @@ export default function App() {
       setWithdrawals(data.withdrawals);
       setMessages(data.messages);
       setSiteSettings(data.siteSettings);
+      setSiteSettingsLoaded(true);
       setSiteContent(data.siteContent);
       setCouriers(data.couriers);
       setTestDataRegistry(data.testDataRegistry);
@@ -488,8 +490,9 @@ export default function App() {
     [currentUser?.id, syncProfileForm]
   );
 
-  // Sync page title, description, OG/Twitter tags & favicons with live siteSettings
+  // Sync page title, description, OG/Twitter tags & favicons only after live siteSettings loads
   useEffect(() => {
+    if (!siteSettingsLoaded) return;
     const siteName = (siteSettings.siteName || '').trim() || 'Gift For Happiness';
     const tagline = (siteSettings.tagline || '').trim();
     const siteDescription = (siteSettings.siteDescription || '').trim();
@@ -540,7 +543,7 @@ export default function App() {
     };
     setIcon('icon');
     setIcon('apple-touch-icon');
-  }, [siteSettings.siteName, siteSettings.tagline, siteSettings.siteDescription, siteSettings.logoUrl]);
+  }, [siteSettingsLoaded, siteSettings.siteName, siteSettings.tagline, siteSettings.siteDescription, siteSettings.logoUrl]);
 
   // Initial bootstrap: check ?admin=1, initialize Supabase, load site_settings + session
   useEffect(() => {
@@ -568,6 +571,7 @@ export default function App() {
           const publicCfg = await fetchSitePublicConfig(client);
           if (mounted) {
             setSiteSettings(publicCfg.siteSettings);
+            setSiteSettingsLoaded(true);
             setSiteContent(publicCfg.siteContent);
             setCouriers(publicCfg.couriers);
             setTestDataRegistry(publicCfg.testDataRegistry);

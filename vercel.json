@@ -1,7 +1,8 @@
 {
-  "rewrites": [
+  "version": 2,
+  "routes": [
     {
-      "source": "/",
+      "src": "^/$",
       "has": [
         {
           "type": "header",
@@ -9,10 +10,10 @@
           "value": ".*([Ff]acebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ww]hats[Aa]pp|[Ll]inked[Ii]n[Bb]ot|[Tt]elegram[Bb]ot|[Ss]lackbot|[Dd]iscordbot|[Pp]interest|[Aa]pplebot|[Gg]ooglebot|[Bb]ingbot|[Ss]kype[Uu]ri[Pp]review|[Ee]mbedly|[Ii]framely|[Cc]rawler|[Bb]ot).*"
         }
       ],
-      "destination": "/api/og?path=/"
+      "dest": "/api/og?path=/"
     },
     {
-      "source": "/((?!api/|assets/|favicon\\.svg|apple-touch-icon\\.svg|.*\\.[a-zA-Z0-9]{1,8}$).*)",
+      "src": "^/((?!api/|assets/|favicon\\.svg|apple-touch-icon\\.svg|.*\\.[a-zA-Z0-9]{1,8}$).*)$",
       "has": [
         {
           "type": "header",
@@ -20,11 +21,14 @@
           "value": ".*([Ff]acebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ww]hats[Aa]pp|[Ll]inked[Ii]n[Bb]ot|[Tt]elegram[Bb]ot|[Ss]lackbot|[Dd]iscordbot|[Pp]interest|[Aa]pplebot|[Gg]ooglebot|[Bb]ingbot|[Ss]kype[Uu]ri[Pp]review|[Ee]mbedly|[Ii]framely|[Cc]rawler|[Bb]ot).*"
         }
       ],
-      "destination": "/api/og?path=/$1"
+      "dest": "/api/og?path=/$1"
     },
     {
-      "source": "/((?!api/|assets/|.*\\..*).*)",
-      "destination": "/index.html"
+      "handle": "filesystem"
+    },
+    {
+      "src": "^/((?!api/|assets/|.*\\..*).*)$",
+      "dest": "/index.html"
     }
   ]
 }

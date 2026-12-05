@@ -1540,10 +1540,14 @@ export async function updateOrderWithWalletSync(
 
   if (ordErr) throw ordErr;
 
-  // Keep order_items prices in sync when item prices or subtotal were edited
+  // Keep order_items qty and prices in sync when item quantities, prices, or subtotal were edited
   const itemsChangedDirectly = updatedOrder.items.some((item) => {
     const prev = previousOrder.items.find((p) => p.id === item.id);
-    return prev && Number(prev.price) !== Number(item.price);
+    return (
+      prev &&
+      (Number(prev.price) !== Number(item.price) ||
+        Math.max(1, Number(prev.qty) || 1) !== Math.max(1, Number(item.qty) || 1))
+    );
   });
 
   if (itemsChangedDirectly) {
@@ -1551,28 +1555,34 @@ export async function updateOrderWithWalletSync(
     for (const item of updatedOrder.items) {
       const prev = previousOrder.items.find((p) => p.id === item.id);
       const nextPrice = Math.max(0, Number(item.price) || 0);
-      if (!prev || Number(prev.price) !== nextPrice) {
+      const nextQty = Math.max(1, Number(item.qty) || 1);
+      if (
+        !prev ||
+        Number(prev.price) !== nextPrice ||
+        Math.max(1, Number(prev.qty) || 1) !== nextQty
+      ) {
         const { error: itemUpdErr } = await client
           .from('order_items')
-          .update({ price: nextPrice })
+          .update({ price: nextPrice, qty: nextQty })
           .eq('id', item.id);
         if (itemUpdErr) throw itemUpdErr;
       }
-      nextItems.push({ ...item, price: nextPrice });
+      nextItems.push({ ...item, price: nextPrice, qty: nextQty });
     }
     updatedOrder = { ...updatedOrder, items: nextItems };
   } else if (updatedOrder.items.length === 1) {
     const singleItem = updatedOrder.items[0];
-    const newUnitPrice = Math.max(0, Math.round(subtotal / Math.max(1, singleItem.qty)));
-    if (Number(singleItem.price) !== newUnitPrice) {
+    const nextQty = Math.max(1, Number(singleItem.qty) || 1);
+    const newUnitPrice = Math.max(0, Math.round(subtotal / nextQty));
+    if (Number(singleItem.price) !== newUnitPrice || Math.max(1, Number(singleItem.qty) || 1) !== nextQty) {
       const { error: itemUpdErr } = await client
         .from('order_items')
-        .update({ price: newUnitPrice })
+        .update({ price: newUnitPrice, qty: nextQty })
         .eq('id', singleItem.id);
       if (itemUpdErr) throw itemUpdErr;
       updatedOrder = {
         ...updatedOrder,
-        items: [{ ...singleItem, price: newUnitPrice }]
+        items: [{ ...singleItem, price: newUnitPrice, qty: nextQty }]
       };
     }
   } else if (updatedOrder.items.length > 1 && subtotal !== previousOrder.subtotal) {
@@ -1583,6 +1593,7 @@ export async function updateOrderWithWalletSync(
     const scale = oldSum > 0 ? subtotal / oldSum : 1;
     const nextItems: OrderItem[] = updatedOrder.items.map((item) => ({
       ...item,
+      qty: Math.max(1, Number(item.qty) || 1),
       price:
         oldSum > 0
           ? Math.max(0, Math.round((Number(item.price) || 0) * scale))
@@ -1591,7 +1602,7 @@ export async function updateOrderWithWalletSync(
     for (const item of nextItems) {
       const { error: itemUpdErr } = await client
         .from('order_items')
-        .update({ price: item.price })
+        .update({ price: item.price, qty: item.qty })
         .eq('id', item.id);
       if (itemUpdErr) throw itemUpdErr;
     }
@@ -1717,6 +1728,8 @@ export async function deleteOrderInDb(
   }
 }
 
+export const MIN_WITHDRAWAL_AMOUNT = 500;
+
 export async function createWithdrawalInDb(
   client: SupabaseClient,
   input: {
@@ -1727,12 +1740,16 @@ export async function createWithdrawalInDb(
     is_test?: boolean;
   }
 ): Promise<WithdrawalRequest> {
+  const cleanAmount = Math.max(0, Number(input.amount) || 0);
+  if (cleanAmount < MIN_WITHDRAWAL_AMOUNT) {
+    throw new Error(`Minimum withdrawal is ৳${MIN_WITHDRAWAL_AMOUNT}.`);
+  }
   const row = {
     id: generateUuid(),
     user_id: input.user_id,
     method: input.method,
     number: input.number.trim(),
-    amount: Math.max(0, Number(input.amount) || 0),
+    amount: cleanAmount,
     status: 'Pending',
     created_at: new Date().toISOString()
   };

@@ -64,6 +64,7 @@ import {
   isAdminPersonalOrder,
   isOrderAssignedToSeller,
   isSafeUrl,
+  MIN_WITHDRAWAL_AMOUNT,
   persistOrderCourierBookingInDb,
   rejectWithdrawalInDb,
   resolveOrderFulfilmentStage,
@@ -313,6 +314,8 @@ export default function App() {
   const [editProductModal, setEditProductModal] = useState<Product | null>(null);
   const [createOrderModalOpen, setCreateOrderModalOpen] = useState(false);
   const [editOrderModal, setEditOrderModal] = useState<Order | null>(null);
+  const [deletionRequestedOrders, setDeletionRequestedOrders] = useState<Record<string, boolean>>({});
+  const [requestingDeleteOrderId, setRequestingDeleteOrderId] = useState<string | null>(null);
   const [editProfileModal, setEditProfileModal] = useState<Profile | null>(null);
   const [adjustWalletProfile, setAdjustWalletProfile] = useState<Profile | null>(null);
   const [editWithdrawalModal, setEditWithdrawalModal] = useState<WithdrawalRequest | null>(null);
@@ -1154,6 +1157,10 @@ export default function App() {
       showToast('Enter a valid withdrawal amount.');
       return;
     }
+    if (amount < MIN_WITHDRAWAL_AMOUNT) {
+      showToast(`Minimum withdrawal is ৳${MIN_WITHDRAWAL_AMOUNT}.`);
+      return;
+    }
     if (amount > myWithdrawableBalance) {
       showToast(`Maximum withdrawable balance is ৳${myWithdrawableBalance}.`);
       return;
@@ -1178,6 +1185,38 @@ export default function App() {
       showToast(`Withdrawal request failed: ${err?.message || 'Error'}`);
     } finally {
       setBusy(false);
+    }
+  };
+
+  // Seller: Request Admin to delete an order (seller never deletes orders directly)
+  const handleRequestOrderDeletion = async (order: Order) => {
+    const client = getSupabaseClient();
+    if (!client || !currentUser || isAdmin) return;
+    if (isAdminPersonalOrder(order) || !isOrderAssignedToSeller(order, currentUser.id, products)) {
+      showToast('You can only request deletion for your own orders.');
+      return;
+    }
+    const adminProfile =
+      profiles.find((p) => isAdminProfile(p)) ||
+      profiles.find((p) => p.role === 'admin') ||
+      null;
+    setRequestingDeleteOrderId(order.id);
+    try {
+      const orderTotal = order.subtotal + order.delivery_charge;
+      await sendMessageInDb(client, {
+        sender_id: currentUser.id,
+        receiver_id: adminProfile?.id || null,
+        order_id: order.id,
+        product_id: null,
+        text: `অর্ডার ${shortOrderCode(order.id)} ডিলিট করে দিন (কাস্টমার: ${order.customerName}, মোট: ৳${orderTotal})।`
+      });
+      setDeletionRequestedOrders((prev) => ({ ...prev, [order.id]: true }));
+      await refreshAllData();
+      showToast(`অর্ডার ${shortOrderCode(order.id)} ডিলিট করার অনুরোধ অ্যাডমিনকে জানানো হয়েছে!`);
+    } catch (err: any) {
+      showToast(`Could not send deletion request: ${err?.message || 'Error'}`);
+    } finally {
+      setRequestingDeleteOrderId((prev) => (prev === order.id ? null : prev));
     }
   };
 
@@ -2717,13 +2756,44 @@ export default function App() {
                                 </span>
                               </td>
                               <td className="py-4 px-4 align-top text-right" onClick={(e) => e.stopPropagation()}>
-                                <button
-                                  type="button"
-                                  onClick={() => handleSyncOrderTracking(order)}
-                                  className="px-3 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-xs font-semibold text-stone-900 inline-flex items-center gap-1"
-                                >
-                                  <RefreshCw className="w-3.5 h-3.5" /> Sync
-                                </button>
+                                <div className="inline-flex flex-wrap justify-end items-center gap-1.5">
+                                  {!isAdminPersonalOrder(order) &&
+                                    isOrderAssignedToSeller(order, currentUser.id, products) && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditOrderModal(order)}
+                                          className="px-2.5 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-xs font-semibold text-stone-900 inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Edit3 className="w-3.5 h-3.5" /> Edit
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={requestingDeleteOrderId === order.id}
+                                          onClick={() => void handleRequestOrderDeletion(order)}
+                                          className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer border disabled:opacity-60 ${
+                                            deletionRequestedOrders[order.id]
+                                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                              : 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-900'
+                                          }`}
+                                        >
+                                          <MessageCircle className="w-3.5 h-3.5" />
+                                          {requestingDeleteOrderId === order.id
+                                            ? 'পাঠানো হচ্ছে...'
+                                            : deletionRequestedOrders[order.id]
+                                            ? 'অ্যাডমিনকে জানানো হয়েছে'
+                                            : 'ডিলিটের জন্য অ্যাডমিনকে জানান'}
+                                        </button>
+                                      </>
+                                    )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSyncOrderTracking(order)}
+                                    className="px-3 py-1.5 rounded-lg bg-[#f4efe4] hover:bg-[#ebe3d2] text-xs font-semibold text-stone-900 inline-flex items-center gap-1"
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5" /> Sync
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -2795,9 +2865,12 @@ export default function App() {
                           required
                           value={wdrAmount}
                           onChange={(e) => setWdrAmount(e.target.value)}
-                          placeholder={`Max ৳${myWithdrawableBalance}`}
+                          placeholder={`Min ৳${MIN_WITHDRAWAL_AMOUNT} — Max ৳${myWithdrawableBalance}`}
                           className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
                         />
+                        <p className="text-[11px] text-stone-600 mt-1 font-medium tabular-nums">
+                          Minimum withdrawal is ৳{MIN_WITHDRAWAL_AMOUNT}. Maximum: ৳{myWithdrawableBalance}.
+                        </p>
                       </div>
                       <button
                         type="submit"
@@ -4998,6 +5071,10 @@ export default function App() {
 
       {inspectedOrder && (() => {
         const liveInspectedOrder = orders.find((o) => o.id === inspectedOrder.id) || inspectedOrder;
+        const canEditInspected =
+          isAdmin ||
+          (!isAdminPersonalOrder(liveInspectedOrder) &&
+            isOrderAssignedToSeller(liveInspectedOrder, currentUser.id, products));
         return (
         <OrderInspectionModal
           order={liveInspectedOrder}
@@ -5006,6 +5083,10 @@ export default function App() {
           onClose={() => setInspectedOrder(null)}
           onSyncTracking={handleSyncOrderTracking}
           onBookCourier={handleBookCourier}
+          canEditOrder={canEditInspected}
+          onEditOrder={(ord) => setEditOrderModal(ord)}
+          onRequestDeleteOrder={!isAdmin ? handleRequestOrderDeletion : undefined}
+          deletionRequested={Boolean(deletionRequestedOrders[liveInspectedOrder.id])}
           bookingError={bookingErrors[inspectedOrder.id] || null}
           isAdmin={isAdmin}
           liveCourierInfo={liveCourierMap[liveInspectedOrder.id] || null}
@@ -5174,30 +5255,50 @@ export default function App() {
         />
       )}
 
-      {editOrderModal && isAdmin && (
-        <EditOrderModal
-          order={editOrderModal}
-          products={products}
-          couriers={couriers}
-          busy={busy}
-          onClose={() => setEditOrderModal(null)}
-          onSave={async (updated) => {
-            const client = getSupabaseClient();
-            if (!client) return;
-            setBusy(true);
-            try {
-              await updateOrderWithWalletSync(client, editOrderModal, updated, products, profiles);
-              await refreshAllData();
-              setEditOrderModal(null);
-              showToast('Order updated in Supabase!');
-            } catch (err: any) {
-              showToast(`Update failed: ${err?.message || 'Error'}`);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        />
-      )}
+      {editOrderModal &&
+        (isAdmin ||
+          (!isAdminPersonalOrder(editOrderModal) &&
+            isOrderAssignedToSeller(editOrderModal, currentUser.id, products))) && (
+          <EditOrderModal
+            order={editOrderModal}
+            products={products}
+            couriers={couriers}
+            busy={busy}
+            isSellerOnly={!isAdmin}
+            onClose={() => setEditOrderModal(null)}
+            onSave={async (updated) => {
+              const client = getSupabaseClient();
+              if (!client) return;
+              if (
+                !isAdmin &&
+                (isAdminPersonalOrder(editOrderModal) ||
+                  !isOrderAssignedToSeller(editOrderModal, currentUser.id, products))
+              ) {
+                showToast('You can only edit your own orders.');
+                return;
+              }
+              const safeUpdated: Order = isAdmin
+                ? updated
+                : {
+                    ...updated,
+                    status: editOrderModal.status,
+                    tracking_id: editOrderModal.tracking_id,
+                    riderPhone: editOrderModal.riderPhone
+                  };
+              setBusy(true);
+              try {
+                await updateOrderWithWalletSync(client, editOrderModal, safeUpdated, products, profiles);
+                await refreshAllData();
+                setEditOrderModal(null);
+                showToast('Order updated in Supabase!');
+              } catch (err: any) {
+                showToast(`Update failed: ${err?.message || 'Error'}`);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+        )}
 
       {editProfileModal && isAdmin && (
         <EditProfileModal

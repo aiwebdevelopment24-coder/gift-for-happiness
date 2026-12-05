@@ -307,10 +307,14 @@ export function OrderInspectionModal({
   onSyncTracking,
   onMessageOrder,
   onBookCourier,
+  onEditOrder,
+  onRequestDeleteOrder,
+  canEditOrder = false,
+  deletionRequested = false,
   bookingError,
-  isAdmin,
-  liveCourierInfo,
-  couriers
+  isAdmin = false,
+  liveCourierInfo = null,
+  couriers = []
 }: {
   order: Order;
   products: Product[];
@@ -319,6 +323,10 @@ export function OrderInspectionModal({
   onSyncTracking: (order: Order) => void;
   onMessageOrder: (order: Order) => void;
   onBookCourier?: (order: Order) => Promise<boolean>;
+  onEditOrder?: (order: Order) => void;
+  onRequestDeleteOrder?: (order: Order) => Promise<void> | void;
+  canEditOrder?: boolean;
+  deletionRequested?: boolean;
   bookingError?: string | null;
   isAdmin?: boolean;
   liveCourierInfo?: LiveCourierStatusInfo | null;
@@ -703,6 +711,31 @@ export function OrderInspectionModal({
         </div>
 
         <div className="flex flex-wrap justify-end gap-2 pt-2">
+          {canEditOrder && onEditOrder && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onEditOrder(order);
+              }}
+              className="px-4 py-2 rounded-xl bg-[#f4efe4] hover:bg-[#ebe3d2] text-stone-900 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              Edit Order
+            </button>
+          )}
+          {!isAdmin && canEditOrder && onRequestDeleteOrder && (
+            <button
+              type="button"
+              onClick={() => void onRequestDeleteOrder(order)}
+              className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer border ${
+                deletionRequested
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-900'
+              }`}
+            >
+              {deletionRequested ? 'অ্যাডমিনকে জানানো হয়েছে' : 'ডিলিটের জন্য অ্যাডমিনকে জানান'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onMessageOrder(order)}
@@ -971,6 +1004,7 @@ export function EditOrderModal({
   products = [],
   couriers,
   busy,
+  isSellerOnly = false,
   onClose,
   onSave
 }: {
@@ -978,10 +1012,11 @@ export function EditOrderModal({
   products?: Product[];
   couriers: CourierOption[];
   busy: boolean;
+  isSellerOnly?: boolean;
   onClose: () => void;
   onSave: (updated: Order) => Promise<void>;
 }) {
-  const isAdminPersonal = isAdminPersonalOrder(order);
+  const isAdminPersonal = !isSellerOnly && isAdminPersonalOrder(order);
   const [customerName, setCustomerName] = useState(order.customerName);
   const [customerPhone, setCustomerPhone] = useState(order.customerPhone);
   const [customerAddress, setCustomerAddress] = useState(order.customerAddress);
@@ -989,6 +1024,13 @@ export function EditOrderModal({
   const [riderPhone, setRiderPhone] = useState(order.riderPhone || '');
   const [sellerCost, setSellerCost] = useState(String(order.adminPersonalMeta?.sellerCost ?? 0));
   const [receivingPrice, setReceivingPrice] = useState(String(order.adminPersonalMeta?.receivingPrice ?? 0));
+  const [itemQtys, setItemQtys] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    for (const item of order.items) {
+      initial[item.id] = String(Math.max(1, Number(item.qty) || 1));
+    }
+    return initial;
+  });
   const [itemPrices, setItemPrices] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
     for (const item of order.items) {
@@ -1009,9 +1051,11 @@ export function EditOrderModal({
   const liveTotal = Math.max(0, numericSubtotal + (Number(deliveryCharge) || 0) - (Number(advancePaid) || 0));
 
   const resolvedItemsForPreview = order.items.map((item) => {
+    const rawQty = itemQtys[item.id];
+    const parsedQty = Math.max(1, Number(rawQty) || Math.max(1, Number(item.qty) || 1));
     const raw = itemPrices[item.id];
     const parsed = raw !== undefined && raw.trim() !== '' ? Math.max(0, Number(raw) || 0) : item.price;
-    return { ...item, price: parsed };
+    return { ...item, qty: parsedQty, price: parsed };
   });
 
   const liveProfit = isAdminPersonal
@@ -1025,33 +1069,50 @@ export function EditOrderModal({
     setSubtotal(val);
     if (order.items.length === 1) {
       const single = order.items[0];
+      const nextQty = Math.max(1, Number(itemQtys[single.id]) || Math.max(1, Number(single.qty) || 1));
       const nextSub = Math.max(0, Number(val) || 0);
-      const nextUnit = Math.round(nextSub / Math.max(1, Number(single.qty) || 1));
+      const nextUnit = Math.round(nextSub / nextQty);
       setItemPrices({ [single.id]: String(nextUnit) });
     }
+  };
+
+  const recomputeSubtotalFromItems = (nextQtys: Record<string, string>, nextPrices: Record<string, string>) => {
+    const nextSub = order.items.reduce((sum, item) => {
+      const qtyVal = Math.max(1, Number(nextQtys[item.id]) || Math.max(1, Number(item.qty) || 1));
+      const rawPrice = nextPrices[item.id];
+      const unit = rawPrice !== undefined && rawPrice.trim() !== '' ? Math.max(0, Number(rawPrice) || 0) : 0;
+      return sum + unit * qtyVal;
+    }, 0);
+    setSubtotal(String(nextSub));
+  };
+
+  const handleItemQtyChange = (itemId: string, val: string) => {
+    const nextMap = { ...itemQtys, [itemId]: val };
+    setItemQtys(nextMap);
+    recomputeSubtotalFromItems(nextMap, itemPrices);
   };
 
   const handleItemUnitPriceChange = (itemId: string, val: string) => {
     const nextMap = { ...itemPrices, [itemId]: val };
     setItemPrices(nextMap);
-    const nextSub = order.items.reduce((sum, item) => {
-      const raw = item.id === itemId ? val : nextMap[item.id];
-      const unit = raw !== undefined && raw.trim() !== '' ? Math.max(0, Number(raw) || 0) : 0;
-      return sum + unit * Math.max(1, Number(item.qty) || 1);
-    }, 0);
-    setSubtotal(String(nextSub));
+    recomputeSubtotalFromItems(itemQtys, nextMap);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const updatedItems = order.items.map((item) => {
-      if (order.items.length === 1) {
-        const nextUnit = Math.max(0, Math.round(numericSubtotal / Math.max(1, Number(item.qty) || 1)));
-        return { ...item, price: nextUnit };
-      }
+      const nextQty = Math.max(1, Number(itemQtys[item.id]) || Math.max(1, Number(item.qty) || 1));
       const raw = itemPrices[item.id];
       const parsed = raw !== undefined && raw.trim() !== '' ? Math.max(0, Number(raw) || 0) : item.price;
-      return { ...item, price: parsed };
+      if (order.items.length === 1) {
+        const expectedSub = parsed * nextQty;
+        const nextUnit =
+          expectedSub === numericSubtotal
+            ? parsed
+            : Math.max(0, Math.round(numericSubtotal / nextQty));
+        return { ...item, qty: nextQty, price: nextUnit };
+      }
+      return { ...item, qty: nextQty, price: parsed };
     });
     await onSave({
       ...order,
@@ -1069,14 +1130,14 @@ export function EditOrderModal({
       customerPhone: customerPhone.trim(),
       customerAddress: customerAddress.trim(),
       giftNote: giftNote.trim(),
-      riderPhone: riderPhone.trim() || undefined,
+      riderPhone: isSellerOnly ? order.riderPhone : riderPhone.trim() || undefined,
       subtotal: numericSubtotal,
       delivery_charge: Math.max(0, Number(deliveryCharge) || 0),
       advancePaid: Math.max(0, Number(advancePaid) || 0),
       total: liveTotal,
       courier,
-      tracking_id: trackingId.trim(),
-      status
+      tracking_id: isSellerOnly ? order.tracking_id : trackingId.trim(),
+      status: isSellerOnly ? order.status : status
     });
   };
 
@@ -1126,23 +1187,33 @@ export function EditOrderModal({
 
           {order.items.length > 0 && (
             <div className="space-y-2">
-              <label className="block text-xs font-semibold text-stone-700">Order Items (Unit Selling Price ৳)</label>
+              <label className="block text-xs font-semibold text-stone-700">Order Items (Qty &amp; Unit Selling Price ৳)</label>
               <div className="divide-y divide-[#ece5d5] border border-[#e6dfd0] rounded-2xl overflow-hidden bg-[#faf7f0]">
                 {order.items.map((item) => {
                   const prod = products.find((p) => p.id === item.product_id);
-                  const qty = Math.max(1, Number(item.qty) || 1);
                   return (
-                    <div key={item.id} className="p-2.5 flex items-center justify-between gap-3 text-xs">
-                      <span className="font-semibold text-stone-900 truncate flex-1">
-                        {prod?.title || 'Product'} × {qty}
+                    <div key={item.id} className="p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-stone-900 truncate flex-1 min-w-[140px]">
+                        {prod?.title || 'Product'}
                       </span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={itemPrices[item.id] ?? String(item.price)}
-                        onChange={(e) => handleItemUnitPriceChange(item.id, e.target.value)}
-                        className="w-28 px-2.5 py-1.5 bg-white border border-[#dfd7c5] rounded-lg text-sm font-mono tabular-nums text-right"
-                      />
+                      <div className="flex items-center gap-2 shrink-0">
+                        <label className="text-[11px] font-semibold text-stone-600">Qty</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={itemQtys[item.id] ?? String(Math.max(1, Number(item.qty) || 1))}
+                          onChange={(e) => handleItemQtyChange(item.id, e.target.value)}
+                          className="w-16 px-2 py-1.5 bg-white border border-[#dfd7c5] rounded-lg text-sm font-mono tabular-nums text-center"
+                        />
+                        <label className="text-[11px] font-semibold text-stone-600">Price</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={itemPrices[item.id] ?? String(item.price)}
+                          onChange={(e) => handleItemUnitPriceChange(item.id, e.target.value)}
+                          className="w-24 px-2.5 py-1.5 bg-white border border-[#dfd7c5] rounded-lg text-sm font-mono tabular-nums text-right"
+                        />
+                      </div>
                     </div>
                   );
                 })}
@@ -1223,7 +1294,64 @@ export function EditOrderModal({
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          {!isSellerOnly ? (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">Courier</label>
+                  <select
+                    value={courier}
+                    onChange={(e) => setCourier(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
+                  >
+                    {couriers.map((c) => (
+                      <option key={c.id} value={c.name}>{c.name}</option>
+                    ))}
+                    {!couriers.some((c) => c.name === courier) && (
+                      <option value={courier}>{courier}</option>
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">Tracking ID</label>
+                  <input
+                    type="text"
+                    value={trackingId}
+                    onChange={(e) => setTrackingId(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">Order Status</label>
+                  <select
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value as OrderStatus)}
+                    className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-semibold"
+                  >
+                    {ORDER_STATUSES.map((st) => (
+                      <option key={st} value={st}>{st}</option>
+                    ))}
+                    {!ORDER_STATUSES.includes(status) && (
+                      <option value={status}>{status}</option>
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">Rider Phone (Rider Assign Stage)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 017XXXXXXXX"
+                    value={riderPhone}
+                    onChange={(e) => setRiderPhone(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
+                  />
+                </div>
+              </div>
+            </>
+          ) : (
             <div>
               <label className="block text-xs font-semibold text-stone-700 mb-1">Courier</label>
               <select
@@ -1239,44 +1367,7 @@ export function EditOrderModal({
                 )}
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-1">Tracking ID</label>
-              <input
-                type="text"
-                value={trackingId}
-                onChange={(e) => setTrackingId(e.target.value)}
-                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-1">Order Status</label>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value as OrderStatus)}
-                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-semibold"
-              >
-                {ORDER_STATUSES.map((st) => (
-                  <option key={st} value={st}>{st}</option>
-                ))}
-                {!ORDER_STATUSES.includes(status) && (
-                  <option value={status}>{status}</option>
-                )}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-1">Rider Phone (Rider Assign Stage)</label>
-              <input
-                type="text"
-                placeholder="e.g. 017XXXXXXXX"
-                value={riderPhone}
-                onChange={(e) => setRiderPhone(e.target.value)}
-                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
-              />
-            </div>
-          </div>
+          )}
 
           <div>
             <label className="block text-xs font-semibold text-stone-700 mb-1">Gift Note (Optional)</label>

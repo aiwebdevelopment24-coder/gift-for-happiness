@@ -41,9 +41,11 @@ async function startServer() {
     });
   });
 
-  app.get('/api/og', (req, res) => {
-    void ogHandler(req, res);
-  });
+  if (isProduction) {
+    app.get('/api/og', (req, res) => {
+      void ogHandler(req, res);
+    });
+  }
 
   app.get('/api/site-logo', (req, res) => {
     void siteLogoHandler(req, res);
@@ -100,7 +102,7 @@ async function startServer() {
       appType: 'spa'
     });
 
-    app.get(['/', '/index.html'], (req, res, next) => {
+    app.get(['/', '/index.html', '/api/og'], (req, res, next) => {
       void serveHtmlWithLiveOg(req, res, next);
     });
 

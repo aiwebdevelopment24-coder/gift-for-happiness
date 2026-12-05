@@ -358,19 +358,13 @@ export function readAppHtmlTemplate(): string {
 }
 
 async function resolveHtmlTemplateForRequest(origin: string): Promise<string> {
-  const candidates = [
-    path.resolve(process.cwd(), 'dist', 'index.html'),
-    path.resolve(process.cwd(), 'index.html')
-  ];
-
-  for (const filePath of candidates) {
-    try {
-      if (fs.existsSync(filePath)) {
-        return fs.readFileSync(filePath, 'utf-8');
-      }
-    } catch {
-      // try next template
+  const distPath = path.resolve(process.cwd(), 'dist', 'index.html');
+  try {
+    if (fs.existsSync(distPath)) {
+      return fs.readFileSync(distPath, 'utf-8');
     }
+  } catch {
+    // ignore fs error and fall back
   }
 
   // On Vercel serverless, dist/index.html is hosted on the static CDN rather than the function bundle.

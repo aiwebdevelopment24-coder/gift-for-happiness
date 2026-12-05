@@ -24,6 +24,7 @@ import {
   Settings,
   ShieldCheck,
   ShoppingBag,
+  Sparkles,
   Store,
   Trash2,
   Truck,
@@ -38,6 +39,7 @@ import {
   computeAdminPersonalOrderProfit,
   computeOrderProfit,
   computeOrderTotal,
+  computeSellerOrderAdminCostAndProfit,
   computeSellerPendingHold,
   computeSellerTotalWithdrawn,
   createAdminPersonalOrderInDb,
@@ -56,6 +58,7 @@ import {
   fetchSitePublicConfig,
   filterMessagesVisibleToUser,
   formatOrderItemsCourierNote,
+  GEMINI_API_KEY_SETTINGS_KEY,
   generateUuid,
   getOrderProductNames,
   getOrderProfitOwnerId,
@@ -208,6 +211,50 @@ function getCourierCredentialSpec(courierName: string): CourierFieldSpec {
   };
 }
 
+function compressImageForAi(file: File): Promise<{ dataUrl: string; mimeType: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the selected image file.'));
+    reader.onload = () => {
+      const rawDataUrl = String(reader.result || '');
+      if (!rawDataUrl.startsWith('data:image/')) {
+        reject(new Error('Please upload a valid image file.'));
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => {
+        resolve({ dataUrl: rawDataUrl, mimeType: file.type || 'image/jpeg' });
+      };
+      img.onload = () => {
+        try {
+          const maxDim = 1280;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const ratio = Math.min(maxDim / width, maxDim / height);
+            width = Math.max(1, Math.round(width * ratio));
+            height = Math.max(1, Math.round(height * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve({ dataUrl: rawDataUrl, mimeType: file.type || 'image/jpeg' });
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const compressed = canvas.toDataURL('image/jpeg', 0.82);
+          resolve({ dataUrl: compressed, mimeType: 'image/jpeg' });
+        } catch {
+          resolve({ dataUrl: rawDataUrl, mimeType: file.type || 'image/jpeg' });
+        }
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function App() {
   const [booting, setBooting] = useState(true);
   const [supabaseReady, setSupabaseReady] = useState(false);
@@ -286,16 +333,24 @@ export default function App() {
   const [adminBookingItems, setAdminBookingItems] = useState<Array<{ name: string; qty: string }>>([
     { name: '', qty: '1' }
   ]);
-  const [adminBookingSellerCost, setAdminBookingSellerCost] = useState('0');
-  const [adminBookingReceivingPrice, setAdminBookingReceivingPrice] = useState('0');
-  const [adminBookingSellingPrice, setAdminBookingSellingPrice] = useState('0');
-  const [adminBookingAdvancePaid, setAdminBookingAdvancePaid] = useState('0');
+  const [adminBookingSellerCost, setAdminBookingSellerCost] = useState('');
+  const [adminBookingSellingPrice, setAdminBookingSellingPrice] = useState('');
+  const [adminBookingAdvancePaid, setAdminBookingAdvancePaid] = useState('');
   const [adminBookingZone, setAdminBookingZone] = useState<'inside' | 'outside' | 'free'>('inside');
   const [adminBookingCourier, setAdminBookingCourier] = useState('Steadfast');
   const [adminBookingCustomerName, setAdminBookingCustomerName] = useState('');
   const [adminBookingCustomerPhone, setAdminBookingCustomerPhone] = useState('');
   const [adminBookingCustomerAddress, setAdminBookingCustomerAddress] = useState('');
   const [adminBookingNote, setAdminBookingNote] = useState('');
+
+  // Admin: AI Autofill for Admin Courier Booking + Gemini Key visibility in Site Settings
+  const [aiBookingText, setAiBookingText] = useState('');
+  const [aiBookingPhotoDataUrl, setAiBookingPhotoDataUrl] = useState('');
+  const [aiBookingPhotoMime, setAiBookingPhotoMime] = useState('image/jpeg');
+  const [aiBookingLoading, setAiBookingLoading] = useState(false);
+  const [aiBookingError, setAiBookingError] = useState<string | null>(null);
+  const [aiBookingAutofilled, setAiBookingAutofilled] = useState(false);
+  const [showGeminiApiKey, setShowGeminiApiKey] = useState(false);
 
   // Admin: Catalogs / Categories one-by-one manager
   const [newCatalogName, setNewCatalogName] = useState('');
@@ -383,7 +438,8 @@ export default function App() {
     async (activeUserId?: string) => {
       const client = getSupabaseClient();
       if (!client) return;
-      const data = await fetchAllAppData(client);
+      const targetId = activeUserId || currentUser?.id || null;
+      const data = await fetchAllAppData(client, { viewerUserId: targetId });
       setProfiles(data.profiles);
       setWallets(data.wallets);
       setProducts(data.products);
@@ -409,7 +465,6 @@ export default function App() {
         return changed ? next : prev;
       });
 
-      const targetId = activeUserId || currentUser?.id;
       if (targetId) {
         const freshProfile = data.profiles.find((p) => p.id === targetId);
         if (freshProfile) {
@@ -579,7 +634,6 @@ export default function App() {
     let activeCount = 0;
     let totalSelling = 0;
     let totalSellerCost = 0;
-    let totalReceiving = 0;
     let totalCod = 0;
     let totalAdminProfit = 0;
     for (const o of adminPersonalOrders) {
@@ -587,10 +641,8 @@ export default function App() {
       activeCount += 1;
       const selling = Math.max(0, Number(o.adminPersonalMeta?.sellingPrice ?? o.subtotal) || 0);
       const cost = Math.max(0, Number(o.adminPersonalMeta?.sellerCost) || 0);
-      const receiving = Math.max(0, Number(o.adminPersonalMeta?.receivingPrice) || 0);
       totalSelling += selling;
       totalSellerCost += cost;
-      totalReceiving += receiving;
       totalCod += computeOrderTotal(o);
       totalAdminProfit += Math.max(0, selling - cost);
     }
@@ -599,7 +651,6 @@ export default function App() {
       activeCount,
       totalSelling,
       totalSellerCost,
-      totalReceiving,
       totalCod,
       totalAdminProfit
     };
@@ -1015,6 +1066,82 @@ export default function App() {
     }
   };
 
+  // Admin: AI Autofill for Admin Courier Booking (photo and/or pasted text; never auto-submits or guesses cost)
+  const handleAiAutofillBooking = async () => {
+    if (!isAdmin) return;
+    if (!aiBookingText.trim() && !aiBookingPhotoDataUrl) {
+      setAiBookingError('অনুগ্রহ করে একটি ছবি আপলোড করুন অথবা অর্ডারের মেসেজ/টেক্সট পেস্ট করুন।');
+      return;
+    }
+
+    setAiBookingLoading(true);
+    setAiBookingError(null);
+    setAiBookingAutofilled(false);
+    try {
+      const res = await fetch('/api/autofill-booking', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: aiBookingText,
+          imageBase64: aiBookingPhotoDataUrl || undefined,
+          imageMimeType: aiBookingPhotoDataUrl ? aiBookingPhotoMime : undefined,
+          apiKey: (siteSettings.geminiApiKey || '').trim() || undefined
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const msg =
+          data?.message ||
+          'AI could not read this input. Please check your Gemini API key in Site Settings.';
+        setAiBookingError(msg);
+        showToast(msg);
+        return;
+      }
+
+      const f = data.fields || {};
+      const extractedItems = Array.isArray(f.items)
+        ? f.items
+            .map((it: any) => ({
+              name: String(it?.name || '').trim(),
+              qty: String(Math.max(1, Number(it?.qty) || 1))
+            }))
+            .filter((it: { name: string; qty: string }) => Boolean(it.name))
+        : [];
+
+      setAdminBookingItems(extractedItems.length > 0 ? extractedItems : [{ name: '', qty: '1' }]);
+      setAdminBookingSellingPrice(
+        f.sellingPrice !== null &&
+          f.sellingPrice !== undefined &&
+          Number.isFinite(Number(f.sellingPrice))
+          ? String(Math.max(0, Number(f.sellingPrice)))
+          : ''
+      );
+      setAdminBookingCustomerName(typeof f.customerName === 'string' ? f.customerName : '');
+      setAdminBookingCustomerPhone(typeof f.customerPhone === 'string' ? f.customerPhone : '');
+      setAdminBookingCustomerAddress(typeof f.customerAddress === 'string' ? f.customerAddress : '');
+      setAdminBookingNote(typeof f.note === 'string' ? f.note : '');
+      if (f.deliveryZone === 'inside' || f.deliveryZone === 'outside' || f.deliveryZone === 'free') {
+        setAdminBookingZone(f.deliveryZone);
+      }
+      setAdminBookingAdvancePaid(
+        f.advancePaid !== null &&
+          f.advancePaid !== undefined &&
+          Number.isFinite(Number(f.advancePaid))
+          ? String(Math.max(0, Number(f.advancePaid)))
+          : ''
+      );
+      // Never guess cost — leave cost for admin to enter manually.
+      setAiBookingAutofilled(true);
+      showToast('AI দিয়ে পূরণ করা হয়েছে — যাচাই করে নিন');
+    } catch {
+      const msg = 'Could not reach the AI autofill service. Please try again.';
+      setAiBookingError(msg);
+      showToast(msg);
+    } finally {
+      setAiBookingLoading(false);
+    }
+  };
+
   // Admin: Separate Admin Courier Booking (no catalog product required; never touches seller wallets)
   const handleAdminPlacePersonalBooking = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1040,7 +1167,6 @@ export default function App() {
         ? siteContent.insideDhakaCost
         : siteContent.outsideDhakaCost;
     const sellerCost = Math.max(0, Number(adminBookingSellerCost) || 0);
-    const receivingPrice = Math.max(0, Number(adminBookingReceivingPrice) || 0);
     const sellingPrice = Math.max(0, Number(adminBookingSellingPrice) || 0);
     const advancePaid = Math.max(0, Number(adminBookingAdvancePaid) || 0);
     const selectedCourier =
@@ -1054,7 +1180,6 @@ export default function App() {
       const created = await createAdminPersonalOrderInDb(client, {
         items: cleanItems,
         sellerCost,
-        receivingPrice,
         sellingPrice,
         deliveryCharge,
         deliveryZone: adminBookingZone,
@@ -1077,14 +1202,18 @@ export default function App() {
           : [finalOrder, ...prev];
       });
       setAdminBookingItems([{ name: '', qty: '1' }]);
-      setAdminBookingSellerCost('0');
-      setAdminBookingReceivingPrice('0');
-      setAdminBookingSellingPrice('0');
-      setAdminBookingAdvancePaid('0');
+      setAdminBookingSellerCost('');
+      setAdminBookingSellingPrice('');
+      setAdminBookingAdvancePaid('');
       setAdminBookingCustomerName('');
       setAdminBookingCustomerPhone('');
       setAdminBookingCustomerAddress('');
       setAdminBookingNote('');
+      setAiBookingText('');
+      setAiBookingPhotoDataUrl('');
+      setAiBookingPhotoMime('image/jpeg');
+      setAiBookingError(null);
+      setAiBookingAutofilled(false);
       setInspectedOrder(finalOrder);
       if (booking.booked) {
         showToast(
@@ -1742,7 +1871,11 @@ export default function App() {
         upsertSiteSetting(client, 'support_phone', siteSettings.supportPhone.trim()),
         upsertSiteSetting(client, 'cloudinary_cloud_name', siteSettings.cloudinaryCloudName.trim()),
         upsertSiteSetting(client, 'cloudinary_upload_preset', siteSettings.cloudinaryUploadPreset.trim()),
-        upsertSiteSetting(client, 'hero_banner_url', siteSettings.heroBannerUrl.trim()), upsertSiteSetting(client, 'notice_title', siteSettings.noticeTitle || ''), upsertSiteSetting(client, 'notice_text', siteSettings.noticeText || ''), upsertSiteSetting(client, 'notice_visible', siteSettings.noticeVisible ? 'true' : 'false')
+        upsertSiteSetting(client, 'hero_banner_url', siteSettings.heroBannerUrl.trim()),
+        upsertSiteSetting(client, 'notice_title', siteSettings.noticeTitle || ''),
+        upsertSiteSetting(client, 'notice_text', siteSettings.noticeText || ''),
+        upsertSiteSetting(client, 'notice_visible', siteSettings.noticeVisible ? 'true' : 'false'),
+        upsertSiteSetting(client, GEMINI_API_KEY_SETTINGS_KEY, (siteSettings.geminiApiKey || '').trim())
       ]);
       await refreshAllData();
       showToast('Site settings saved to Supabase!');
@@ -3275,7 +3408,13 @@ export default function App() {
                               <div className="flex flex-wrap gap-2 pt-2 text-xs font-mono tabular-nums">
                                 <span className="px-2.5 py-1 rounded-lg bg-[#faf7f0] border border-[#e6dfd0] text-stone-900">Reseller: ৳{product.price}</span>
                                 <span className="px-2.5 py-1 rounded-lg bg-[#faf7f0] border border-[#e6dfd0] text-[#0d5c3f] font-bold">MRP: ৳{product.mrp}</span>
-                                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[#083b28] font-bold">Profit: ৳{profit}</span>
+                                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[#083b28] font-bold">Seller Profit: ৳{profit}</span>
+                                <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 font-semibold">
+                                  Cost: {product.cost !== null && product.cost !== undefined ? `৳${product.cost}` : '—'}
+                                </span>
+                                <span className="px-2.5 py-1 rounded-lg bg-[#0d5c3f]/10 border border-[#0d5c3f]/30 text-[#083b28] font-bold">
+                                  Admin Profit: {product.cost !== null && product.cost !== undefined ? `৳${Math.max(0, product.price - product.cost)}` : '—'}
+                                </span>
                               </div>
                             </div>
                             <div className="flex flex-wrap gap-2">
@@ -3635,6 +3774,9 @@ export default function App() {
                           const profit = isAdminPersonal
                             ? computeAdminPersonalOrderProfit(order)
                             : computeOrderProfit(order, products);
+                          const sellerAdminMetrics = !isAdminPersonal
+                            ? computeSellerOrderAdminCostAndProfit(order, products)
+                            : null;
                           const productNames = getOrderProductNames(order, products);
                           const { consignmentId, trackingUrl } = getOrderTrackingInfo(order);
                           const { currentStage, courierEntered } = resolveOrderFulfilmentStage(
@@ -3741,9 +3883,36 @@ export default function App() {
                                     Fully paid • No COD due
                                   </span>
                                 )}
-                                <span className="font-bold text-[#0d5c3f] block">
-                                  {isAdminPersonal ? `Admin Profit: ৳${profit}` : `Profit: ৳${profit}`}
-                                </span>
+                                {isAdminPersonal ? (
+                                  <div className="mt-0.5 space-y-0.5">
+                                    <span className="text-[11px] text-stone-600 block">
+                                      Cost: ৳{order.adminPersonalMeta?.sellerCost ?? 0}
+                                    </span>
+                                    <span className="font-bold text-[#0d5c3f] block">
+                                      Admin Net Profit: ৳{profit}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <div className="mt-0.5 space-y-0.5">
+                                    <span className="font-semibold text-emerald-800 block">
+                                      Seller Profit: ৳{profit}
+                                    </span>
+                                    <span className="text-[11px] text-stone-600 block">
+                                      Cost:{' '}
+                                      {sellerAdminMetrics?.totalCost !== null &&
+                                      sellerAdminMetrics?.totalCost !== undefined
+                                        ? `৳${sellerAdminMetrics.totalCost}`
+                                        : '—'}
+                                    </span>
+                                    <span className="font-bold text-[#083b28] block">
+                                      Admin Profit:{' '}
+                                      {sellerAdminMetrics?.adminProfit !== null &&
+                                      sellerAdminMetrics?.adminProfit !== undefined
+                                        ? `৳${sellerAdminMetrics.adminProfit}`
+                                        : '—'}
+                                    </span>
+                                  </div>
+                                )}
                               </td>
                               <td className="py-4 px-4 align-top">
                                 <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold inline-block ${getOrderStatusBadgeClass(effectiveStatusLabel)}`}>
@@ -3817,12 +3986,12 @@ export default function App() {
                     </p>
                   </div>
                   <div className="bg-white rounded-3xl border border-[#e6dfd0] border-t-4 border-t-stone-700 p-5 shadow-sm">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-stone-600">Cost &amp; Receiving</span>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-stone-600">Cost</span>
                     <p className="text-2xl font-bold font-mono tabular-nums text-stone-900 mt-1.5">
                       ৳{adminPersonalTotals.totalSellerCost}
                     </p>
-                    <p className="text-[11px] text-stone-600 mt-1 font-mono tabular-nums">
-                      Receiving Total: ৳{adminPersonalTotals.totalReceiving}
+                    <p className="text-[11px] text-stone-600 mt-1">
+                      Item cost (excl. delivery)
                     </p>
                   </div>
                   <div className="bg-white rounded-3xl border border-[#e6dfd0] border-t-4 border-t-emerald-700 p-5 shadow-sm">
@@ -3843,6 +4012,103 @@ export default function App() {
                       <h3 className="text-lg font-bold text-[#083b28]">New Admin Courier Booking</h3>
                       <p className="text-xs text-stone-600">
                         Auto-books with Steadfast &amp; adds an Admin booking entry to All Orders.
+                      </p>
+                    </div>
+
+                    {/* AI Autofill from Photo or Pasted Text (Admin Only) */}
+                    <div className="p-4 rounded-2xl bg-[#faf7f0] border border-[#e5d39b] space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <Sparkles className="w-4 h-4 text-[#c9a227]" />
+                          <span className="text-xs font-bold text-[#083b28]">
+                            AI দিয়ে অটো-পূরণ করুন (ছবি বা মেসেজ)
+                          </span>
+                        </div>
+                        {aiBookingAutofilled && (
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-[#083b28] text-[10px] font-bold">
+                            AI দিয়ে পূরণ করা হয়েছে — যাচাই করে নিন
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="block text-[11px] font-semibold text-stone-700">
+                          ১. অর্ডারের স্ক্রিনশট / ছবি (ঐচ্ছিক, ১টি ছবি)
+                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              try {
+                                const compressed = await compressImageForAi(file);
+                                setAiBookingPhotoDataUrl(compressed.dataUrl);
+                                setAiBookingPhotoMime(compressed.mimeType);
+                                setAiBookingError(null);
+                              } catch (err: any) {
+                                setAiBookingError(err?.message || 'Could not load selected image.');
+                              }
+                            }}
+                            className="flex-1 min-w-0 px-2.5 py-2 bg-white border border-[#dfd7c5] rounded-xl text-xs"
+                          />
+                          {aiBookingPhotoDataUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAiBookingPhotoDataUrl('');
+                                setAiBookingPhotoMime('image/jpeg');
+                              }}
+                              className="px-2.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
+                            >
+                              মুছুন
+                            </button>
+                          )}
+                        </div>
+                        {aiBookingPhotoDataUrl && (
+                          <img
+                            src={aiBookingPhotoDataUrl}
+                            alt="Order reference"
+                            className="max-h-28 rounded-xl border border-[#dfd7c5] object-contain bg-white"
+                          />
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-semibold text-stone-700">
+                          ২. মেসেজ / অর্ডার টেক্সট পেস্ট করুন (ঐচ্ছিক)
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={aiBookingText}
+                          onChange={(e) => {
+                            setAiBookingText(e.target.value);
+                            if (aiBookingError) setAiBookingError(null);
+                          }}
+                          placeholder="গ্রাহকের নাম, ফোন, ঠিকানা, প্রোডাক্ট ও দামসহ মেসেজ এখানে পেস্ট করুন..."
+                          className="w-full px-3 py-2 bg-white border border-[#dfd7c5] rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-[#0d5c3f]/30 focus:border-[#0d5c3f]"
+                        />
+                      </div>
+
+                      {aiBookingError && (
+                        <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-800">
+                          {aiBookingError}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={aiBookingLoading || busy}
+                        onClick={() => void handleAiAutofillBooking()}
+                        className="w-full py-2.5 rounded-xl bg-[#c9a227] hover:bg-[#b08d1f] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        {aiBookingLoading ? 'AI বিশ্লেষণ করছে...' : 'AI দিয়ে পূরণ করুন'}
+                      </button>
+                      <p className="text-[10px] text-stone-600">
+                        AI শুধুমাত্র নিশ্চিত তথ্য পূরণ করবে — Cost খালি থাকবে এবং কখনো অটো-সাবমিট করবে না।
                       </p>
                     </div>
 
@@ -3914,10 +4180,10 @@ export default function App() {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-3 gap-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <label className="block text-[11px] font-semibold text-stone-700 mb-1">
-                            Seller Cost (৳)
+                            Cost (৳)
                           </label>
                           <input
                             type="number"
@@ -3925,25 +4191,13 @@ export default function App() {
                             required
                             value={adminBookingSellerCost}
                             onChange={(e) => setAdminBookingSellerCost(e.target.value)}
+                            placeholder="Enter item cost"
                             className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
                           />
                         </div>
                         <div>
                           <label className="block text-[11px] font-semibold text-stone-700 mb-1">
-                            Receiving Price (৳)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            required
-                            value={adminBookingReceivingPrice}
-                            onChange={(e) => setAdminBookingReceivingPrice(e.target.value)}
-                            className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-stone-700 mb-1">
-                            Selling Price (৳)
+                            Selling Price (৳ — total for this line)
                           </label>
                           <input
                             type="number"
@@ -3951,6 +4205,7 @@ export default function App() {
                             required
                             value={adminBookingSellingPrice}
                             onChange={(e) => setAdminBookingSellingPrice(e.target.value)}
+                            placeholder="Total selling price"
                             className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
                           />
                         </div>
@@ -4069,7 +4324,6 @@ export default function App() {
                             : siteContent.outsideDhakaCost;
                         const sPrice = Math.max(0, Number(adminBookingSellingPrice) || 0);
                         const sCost = Math.max(0, Number(adminBookingSellerCost) || 0);
-                        const rPrice = Math.max(0, Number(adminBookingReceivingPrice) || 0);
                         const adv = Math.max(0, Number(adminBookingAdvancePaid) || 0);
                         const cod = Math.max(0, sPrice + del - adv);
                         const netProfit = Math.max(0, sPrice - sCost);
@@ -4094,8 +4348,8 @@ export default function App() {
                               <span className="font-bold text-[#0d5c3f]">৳{cod}</span>
                             </div>
                             <div className="flex justify-between text-stone-700 pt-1">
-                              <span className="font-sans">Seller Cost / Receiving:</span>
-                              <span>৳{sCost} / ৳{rPrice}</span>
+                              <span className="font-sans">Cost:</span>
+                              <span>৳{sCost}</span>
                             </div>
                             <div className="flex justify-between text-[#083b28] font-bold">
                               <span className="font-sans">Admin Net Profit:</span>
@@ -4214,10 +4468,10 @@ export default function App() {
                                     </span>
                                   )}
                                   <span className="text-[11px] text-stone-600 block">
-                                    Cost: ৳{order.adminPersonalMeta?.sellerCost ?? 0} | Recv: ৳{order.adminPersonalMeta?.receivingPrice ?? 0}
+                                    Cost: ৳{order.adminPersonalMeta?.sellerCost ?? 0}
                                   </span>
                                   <span className="font-bold text-[#0d5c3f] block">
-                                    Admin Profit: ৳{admProfit}
+                                    Admin Net Profit: ৳{admProfit}
                                   </span>
                                 </td>
                                 <td className="py-3.5 px-4 align-top">
@@ -4895,6 +5149,44 @@ export default function App() {
                           className="w-full px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
                         />
                       </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3 pt-2 border-t border-[#ece5d5]">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#083b28]">
+                      Gemini AI Autofill (Admin Only)
+                    </h3>
+                    <p className="text-xs text-stone-600 leading-relaxed">
+                      Enter your Gemini API key here to enable photo &amp; text AI autofill inside Admin Courier Booking. Visible only to Admin.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type={showGeminiApiKey ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={siteSettings.geminiApiKey || ''}
+                        onChange={(e) =>
+                          setSiteSettings({ ...siteSettings, geminiApiKey: e.target.value })
+                        }
+                        placeholder="AIza..."
+                        className="flex-1 px-3.5 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowGeminiApiKey((prev) => !prev)}
+                        title={showGeminiApiKey ? 'Hide Gemini API key' : 'Show Gemini API key'}
+                        className="p-2.5 rounded-xl bg-white border border-[#dfd7c5] text-stone-600 hover:bg-[#f4efe4] cursor-pointer"
+                      >
+                        {showGeminiApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                      {siteSettings.geminiApiKey && (
+                        <button
+                          type="button"
+                          onClick={() => setSiteSettings({ ...siteSettings, geminiApiKey: '' })}
+                          className="px-3 py-2.5 rounded-xl bg-white border border-[#dfd7c5] hover:bg-[#f4efe4] text-stone-600 text-xs font-semibold cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
                     </div>
                   </div>
 

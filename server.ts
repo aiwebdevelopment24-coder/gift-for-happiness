@@ -7,6 +7,7 @@ import createConsignmentHandler from './api/create-consignment';
 import steadfastBalanceHandler from './api/steadfast-balance';
 import generateCaptionHandler from './api/generate-caption';
 import trackCourierHandler from './api/track-courier';
+import autofillBookingHandler from './api/autofill-booking';
 
 dotenv.config();
 
@@ -15,7 +16,7 @@ const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '15mb' }));
 
   const isProduction = process.env.NODE_ENV === 'production';
   let vite: any;
@@ -48,6 +49,11 @@ async function startServer() {
   // Courier Tracking proxy endpoint (never logs or echoes credentials)
   app.post('/api/track-courier', (req, res) => {
     void trackCourierHandler(req, res);
+  });
+
+  // Admin Courier Booking multimodal AI autofill endpoint
+  app.post('/api/autofill-booking', (req, res) => {
+    void autofillBookingHandler(req, res);
   });
 
   if (!isProduction) {

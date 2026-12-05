@@ -55,6 +55,7 @@ export interface Product {
   price: number; // Reseller price
   mrp: number; // Suggested selling price (MRP)
   profit: number; // mrp - price
+  cost?: number | null; // Admin-only optional product cost (never exposed to sellers)
   description: string;
   caption: string;
   image_url: string;
@@ -82,7 +83,6 @@ export interface AdminPersonalItem {
 export interface AdminPersonalOrderMeta {
   items: AdminPersonalItem[];
   sellerCost: number;
-  receivingPrice: number;
   sellingPrice: number;
   deliveryZone?: 'inside' | 'outside' | 'free';
 }
@@ -161,7 +161,12 @@ export interface SiteSettings {
   supportPhone: string;
   cloudinaryCloudName: string;
   cloudinaryUploadPreset: string;
-  heroBannerUrl: string; noticeTitle: string; noticeText: string; noticeVisible: boolean; defaultCourierId: string;
+  heroBannerUrl: string;
+  noticeTitle: string;
+  noticeText: string;
+  noticeVisible: boolean;
+  defaultCourierId: string;
+  geminiApiKey?: string;
 }
 
 export interface SiteContent {
@@ -193,7 +198,12 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   supportPhone: '',
   cloudinaryCloudName: '',
   cloudinaryUploadPreset: '',
-  heroBannerUrl: '', noticeTitle: '', noticeText: '', noticeVisible: false, defaultCourierId: 'courier-steadfast'
+  heroBannerUrl: '',
+  noticeTitle: '',
+  noticeText: '',
+  noticeVisible: false,
+  defaultCourierId: 'courier-steadfast',
+  geminiApiKey: ''
 };
 
 export const DEFAULT_SITE_CONTENT: SiteContent = {

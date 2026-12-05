@@ -156,7 +156,6 @@ function encodeAdminPersonalMeta(meta: AdminPersonalOrderMeta): string {
   const payload: AdminPersonalOrderMeta = {
     items: cleanItems,
     sellerCost: Math.max(0, Number(meta.sellerCost) || 0),
-    receivingPrice: Math.max(0, Number(meta.receivingPrice) || 0),
     sellingPrice: Math.max(0, Number(meta.sellingPrice) || 0),
     deliveryZone: meta.deliveryZone
   };
@@ -180,7 +179,6 @@ function decodeAdminPersonalMeta(rawSegment: string): AdminPersonalOrderMeta | n
     return {
       items,
       sellerCost: Math.max(0, Number(parsed.sellerCost) || 0),
-      receivingPrice: Math.max(0, Number(parsed.receivingPrice) || 0),
       sellingPrice: Math.max(0, Number(parsed.sellingPrice) || 0),
       deliveryZone:
         parsed.deliveryZone === 'inside' ||
@@ -308,6 +306,34 @@ export function computeOrderProfit(order: Order, products: Product[]): number {
     const qty = Math.max(1, Number(item.qty) || 1);
     return sum + Math.max(0, (sellingPrice - resellerPrice) * qty);
   }, 0);
+}
+
+export function computeSellerOrderAdminCostAndProfit(
+  order: Order,
+  products: Product[]
+): { totalCost: number | null; adminProfit: number | null } {
+  if (isAdminPersonalOrder(order) || !order.items || order.items.length === 0) {
+    return { totalCost: null, adminProfit: null };
+  }
+  let totalCost = 0;
+  let adminProfit = 0;
+  for (const item of order.items) {
+    const product = products.find((p) => p.id === item.product_id);
+    if (
+      !product ||
+      product.cost === null ||
+      product.cost === undefined ||
+      !Number.isFinite(Number(product.cost))
+    ) {
+      return { totalCost: null, adminProfit: null };
+    }
+    const qty = Math.max(1, Number(item.qty) || 1);
+    const unitCost = Math.max(0, Number(product.cost));
+    const resellerPrice = Math.max(0, Number(product.price) || 0);
+    totalCost += unitCost * qty;
+    adminProfit += (resellerPrice - unitCost) * qty;
+  }
+  return { totalCost, adminProfit };
 }
 
 export function getOrderAssignedSellerIds(order: Order, products: Product[]): string[] {
@@ -621,13 +647,49 @@ function normalizeProfile(row: any): Profile {
   };
 }
 
-function normalizeProduct(row: any): Product {
+const PRODUCT_COSTS_SETTINGS_KEY = 'product_costs_map';
+export const GEMINI_API_KEY_SETTINGS_KEY = 'gemini_api_key';
+
+function parseProductCostsMap(raw: string | undefined): Record<string, number> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [productId, val] of Object.entries(parsed)) {
+      if (productId && val !== null && val !== undefined && val !== '') {
+        const num = Number(val);
+        if (Number.isFinite(num) && num >= 0) {
+          out[productId] = num;
+        }
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function normalizeProduct(
+  row: any,
+  fallbackCostsMap?: Record<string, number>,
+  includeAdminCost = false
+): Product {
+  const id = String(row.id);
   const price = Number(row.price) || 0;
   const mrp = Number(row.mrp) || 0;
   const profit = row.profit !== null && row.profit !== undefined ? Number(row.profit) : Math.max(0, mrp - price);
   const parsedImages = parseProductImages(row.image_url);
+  let cost: number | null = null;
+  if (includeAdminCost) {
+    if (row.cost !== null && row.cost !== undefined && row.cost !== '' && Number.isFinite(Number(row.cost))) {
+      cost = Math.max(0, Number(row.cost));
+    } else if (fallbackCostsMap && Object.prototype.hasOwnProperty.call(fallbackCostsMap, id)) {
+      cost = Math.max(0, Number(fallbackCostsMap[id]));
+    }
+  }
   return {
-    id: String(row.id),
+    id,
     seller_id: row.seller_id ? String(row.seller_id) : null,
     title: String(row.title || 'Untitled Product'),
     category: String(row.category || 'Miniature Bookshelves'),
@@ -635,6 +697,7 @@ function normalizeProduct(row: any): Product {
     price,
     mrp,
     profit: Math.max(0, profit),
+    cost,
     description: String(row.description || ''),
     caption: String(row.caption || ''),
     image_url: parsedImages.primaryUrl,
@@ -949,6 +1012,8 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
   couriers: CourierOption[];
   testDataRegistry: TestDataRegistry;
   deletedMessagesMap: Record<string, string[]>;
+  productCostsMap: Record<string, number>;
+  geminiApiKey: string;
 }> {
   const { data, error } = await client.from('site_settings').select('key, value');
   if (error) throw error;
@@ -1015,16 +1080,34 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
     supportPhone: map.get('support_phone') || siteContent.supportPhone || '',
     cloudinaryCloudName: (map.get('cloudinary_cloud_name') ?? '').trim(),
     cloudinaryUploadPreset: (map.get('cloudinary_upload_preset') ?? '').trim(),
-    heroBannerUrl: isSafeUrl(rawHeroBanner) ? rawHeroBanner.trim() : '', noticeTitle: map.get('notice_title') || '', noticeText: map.get('notice_text') || '', noticeVisible: map.get('notice_visible') === 'true', defaultCourierId: map.get('default_courier_id') || DEFAULT_SITE_SETTINGS.defaultCourierId,
+    heroBannerUrl: isSafeUrl(rawHeroBanner) ? rawHeroBanner.trim() : '',
+    noticeTitle: map.get('notice_title') || '',
+    noticeText: map.get('notice_text') || '',
+    noticeVisible: map.get('notice_visible') === 'true',
+    defaultCourierId: map.get('default_courier_id') || DEFAULT_SITE_SETTINGS.defaultCourierId,
+    geminiApiKey: ''
   };
 
   const testDataRegistry = parseTestDataRegistry(map.get('test_data_registry'));
   const deletedMessagesMap = parseDeletedMessagesMap(map.get(DELETED_MESSAGES_SETTINGS_KEY));
+  const productCostsMap = parseProductCostsMap(map.get(PRODUCT_COSTS_SETTINGS_KEY));
+  const geminiApiKey = (map.get(GEMINI_API_KEY_SETTINGS_KEY) ?? '').trim();
 
-  return { siteSettings, siteContent, couriers, testDataRegistry, deletedMessagesMap };
+  return {
+    siteSettings,
+    siteContent,
+    couriers,
+    testDataRegistry,
+    deletedMessagesMap,
+    productCostsMap,
+    geminiApiKey
+  };
 }
 
-export async function fetchAllAppData(client: SupabaseClient): Promise<FullAppData> {
+export async function fetchAllAppData(
+  client: SupabaseClient,
+  options?: { isAdmin?: boolean; viewerUserId?: string | null }
+): Promise<FullAppData> {
   const [
     publicConfig,
     profilesRes,
@@ -1062,11 +1145,22 @@ export async function fetchAllAppData(client: SupabaseClient): Promise<FullAppDa
       return { ...p, is_test: isExplicitTestUser(p, testDataRegistry) };
     });
 
+  const viewerProfile = options?.viewerUserId
+    ? profiles.find((p) => p.id === options.viewerUserId)
+    : undefined;
+  const includeAdminOnly =
+    options?.isAdmin === true || Boolean(viewerProfile && isAdminProfile(viewerProfile));
+
   const wallets = (walletsRes.data || []).map(normalizeWallet);
   const products = (productsRes.data || []).map((r: any) => {
-    const prod = normalizeProduct(r);
+    const prod = normalizeProduct(r, publicConfig.productCostsMap, includeAdminOnly);
     return { ...prod, is_test: isExplicitTestProduct(prod, testDataRegistry) };
   });
+
+  const siteSettings: SiteSettings = {
+    ...publicConfig.siteSettings,
+    geminiApiKey: includeAdminOnly ? publicConfig.geminiApiKey : ''
+  };
 
   const orderItems: OrderItem[] = (orderItemsRes.data || []).map((row: any) => ({
     id: String(row.id),
@@ -1095,11 +1189,31 @@ export async function fetchAllAppData(client: SupabaseClient): Promise<FullAppDa
     orders,
     withdrawals,
     messages,
-    siteSettings: publicConfig.siteSettings,
+    siteSettings,
     siteContent: publicConfig.siteContent,
     couriers: publicConfig.couriers,
     testDataRegistry
   };
+}
+
+async function persistProductCostSetting(
+  client: SupabaseClient,
+  productId: string,
+  cost: number | null
+): Promise<void> {
+  const { data: settingRow, error: selErr } = await client
+    .from('site_settings')
+    .select('value')
+    .eq('key', PRODUCT_COSTS_SETTINGS_KEY)
+    .maybeSingle();
+  if (selErr) throw selErr;
+  const map = parseProductCostsMap(settingRow?.value);
+  if (cost !== null && cost !== undefined && Number.isFinite(cost)) {
+    map[productId] = Math.max(0, Number(cost));
+  } else {
+    delete map[productId];
+  }
+  await upsertSiteSetting(client, PRODUCT_COSTS_SETTINGS_KEY, JSON.stringify(map));
 }
 
 export async function createProductInDb(
@@ -1111,6 +1225,7 @@ export async function createProductInDb(
     condition: string;
     price: number;
     mrp: number;
+    cost?: number | null;
     description: string;
     caption: string;
     image_url: string;
@@ -1123,6 +1238,10 @@ export async function createProductInDb(
   const price = Math.max(0, Number(input.price) || 0);
   const mrp = Math.max(0, Number(input.mrp) || 0);
   const profit = Math.max(0, mrp - price);
+  const normalizedCost =
+    input.cost !== null && input.cost !== undefined && Number.isFinite(Number(input.cost))
+      ? Math.max(0, Number(input.cost))
+      : null;
   const storedImageValue =
     input.uploaded_image_url !== undefined || input.drive_link !== undefined
       ? serializeProductImages(input.uploaded_image_url || '', input.drive_link || '')
@@ -1145,9 +1264,38 @@ export async function createProductInDb(
     created_at: new Date().toISOString()
   };
 
-  const { error } = await client.from('products').insert(row);
-  if (error) throw error;
-  const created = normalizeProduct(row);
+  let insertErr: any = null;
+  if (normalizedCost !== null) {
+    const { error: withCostErr } = await client
+      .from('products')
+      .insert({ ...row, cost: normalizedCost });
+    insertErr = withCostErr;
+    if (insertErr) {
+      const errText = `${insertErr?.message || ''} ${insertErr?.details || ''} ${insertErr?.hint || ''}`.toLowerCase();
+      if (
+        errText.includes('cost') ||
+        String(insertErr?.code || '') === '42703' ||
+        String(insertErr?.code || '') === 'PGRST204'
+      ) {
+        const { error: retryErr } = await client.from('products').insert(row);
+        insertErr = retryErr;
+      }
+    }
+  } else {
+    const { error } = await client.from('products').insert(row);
+    insertErr = error;
+  }
+  if (insertErr) throw insertErr;
+
+  if (normalizedCost !== null) {
+    await persistProductCostSetting(client, row.id, normalizedCost);
+  }
+
+  const created = normalizeProduct(
+    { ...row, cost: normalizedCost },
+    normalizedCost !== null ? { [row.id]: normalizedCost } : undefined,
+    true
+  );
   const productReason =
     input.is_test === true
       ? 'Created with is_test = true'
@@ -1171,29 +1319,55 @@ export async function updateProductInDb(client: SupabaseClient, product: Product
   const price = Math.max(0, Number(product.price) || 0);
   const mrp = Math.max(0, Number(product.mrp) || 0);
   const profit = Math.max(0, mrp - price);
+  const normalizedCost =
+    product.cost !== null && product.cost !== undefined && Number.isFinite(Number(product.cost))
+      ? Math.max(0, Number(product.cost))
+      : null;
   const storedImageValue =
     product.uploaded_image_url !== undefined || product.drive_link !== undefined
       ? serializeProductImages(product.uploaded_image_url || '', product.drive_link || '')
       : isSafeUrl(product.image_url)
       ? product.image_url.trim()
       : '';
-  const { error } = await client
+  const baseUpdate = {
+    seller_id: product.seller_id || null,
+    title: product.title.trim(),
+    category: product.category,
+    condition: product.condition,
+    price,
+    mrp,
+    profit,
+    description: product.description,
+    caption: product.caption,
+    image_url: storedImageValue,
+    status: product.status
+  };
+
+  let updErr: any = null;
+  const { error: firstErr } = await client
     .from('products')
-    .update({
-      seller_id: product.seller_id || null,
-      title: product.title.trim(),
-      category: product.category,
-      condition: product.condition,
-      price,
-      mrp,
-      profit,
-      description: product.description,
-      caption: product.caption,
-      image_url: storedImageValue,
-      status: product.status
-    })
+    .update({ ...baseUpdate, cost: normalizedCost })
     .eq('id', product.id);
-  if (error) throw error;
+  updErr = firstErr;
+  if (updErr) {
+    const errText = `${updErr?.message || ''} ${updErr?.details || ''} ${updErr?.hint || ''}`.toLowerCase();
+    if (
+      errText.includes('cost') ||
+      String(updErr?.code || '') === '42703' ||
+      String(updErr?.code || '') === 'PGRST204'
+    ) {
+      const { error: retryErr } = await client
+        .from('products')
+        .update(baseUpdate)
+        .eq('id', product.id);
+      updErr = retryErr;
+    }
+  }
+  if (updErr) throw updErr;
+
+  if (product.cost !== undefined) {
+    await persistProductCostSetting(client, product.id, normalizedCost);
+  }
 }
 
 export async function deleteProductInDb(
@@ -1234,6 +1408,8 @@ export async function deleteProductInDb(
   if (check) {
     throw new Error('Product could not be permanently deleted (permission denied or still referenced).');
   }
+
+  await persistProductCostSetting(client, productId, null).catch(() => {});
 }
 
 export async function createOrderWithItemsInDb(
@@ -1414,7 +1590,6 @@ export async function createAdminPersonalOrderInDb(
   input: {
     items: AdminPersonalItem[];
     sellerCost: number;
-    receivingPrice: number;
     sellingPrice: number;
     deliveryCharge: number;
     deliveryZone?: 'inside' | 'outside' | 'free';
@@ -1440,7 +1615,6 @@ export async function createAdminPersonalOrderInDb(
   }
 
   const sellerCost = Math.max(0, Number(input.sellerCost) || 0);
-  const receivingPrice = Math.max(0, Number(input.receivingPrice) || 0);
   const sellingPrice = Math.max(0, Number(input.sellingPrice) || 0);
   const subtotal = sellingPrice;
   const delivery_charge = Math.max(0, Number(input.deliveryCharge) || 0);
@@ -1453,7 +1627,6 @@ export async function createAdminPersonalOrderInDb(
   const adminMeta: AdminPersonalOrderMeta = {
     items: cleanItems,
     sellerCost,
-    receivingPrice,
     sellingPrice,
     deliveryZone: input.deliveryZone
   };
@@ -1543,14 +1716,6 @@ export async function updateOrderWithWalletSync(
         sellerCost: Math.max(
           0,
           Number(updatedOrder.adminPersonalMeta?.sellerCost ?? previousOrder.adminPersonalMeta?.sellerCost ?? 0) || 0
-        ),
-        receivingPrice: Math.max(
-          0,
-          Number(
-            updatedOrder.adminPersonalMeta?.receivingPrice ??
-              previousOrder.adminPersonalMeta?.receivingPrice ??
-              0
-          ) || 0
         ),
         sellingPrice: subtotal,
         deliveryZone:

@@ -27,6 +27,7 @@ import {
   computeAdminPersonalOrderProfit,
   computeOrderProfit,
   computeOrderTotal,
+  computeSellerOrderAdminCostAndProfit,
   convertDriveLinkToImageUrl,
   getOrderProductNames,
   getOrderStatusBadgeClass,
@@ -203,7 +204,15 @@ export function ProductDetailsModal({
           );
         })()}
 
-        <div className="grid grid-cols-3 gap-3 text-center">
+        <div className={`grid gap-3 text-center ${isAdmin ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
+          {isAdmin && (
+            <div className="p-3 bg-[#faf7f0] rounded-2xl border border-[#e6dfd0]">
+              <span className="text-[11px] font-medium text-stone-700 block">Cost (Admin Only)</span>
+              <span className="text-lg font-bold font-mono tabular-nums text-stone-900">
+                {product.cost !== null && product.cost !== undefined ? `৳${product.cost}` : '—'}
+              </span>
+            </div>
+          )}
           <div className="p-3 bg-[#faf7f0] rounded-2xl border border-[#e6dfd0]">
             <span className="text-[11px] font-medium text-stone-700 block">Reseller Price</span>
             <span className="text-lg font-bold font-mono tabular-nums text-stone-900">৳{product.price}</span>
@@ -388,6 +397,10 @@ export function OrderInspectionModal({
   const itemSummaryText = getOrderProductNames(order, products).join(' — ');
   const isAdminPersonal = isAdminPersonalOrder(order);
   const adminPersonalProfit = computeAdminPersonalOrderProfit(order);
+  const sellerOrderAdminMetrics =
+    isAdmin && !isAdminPersonal
+      ? computeSellerOrderAdminCostAndProfit(order, products)
+      : null;
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
@@ -488,14 +501,32 @@ export function OrderInspectionModal({
             {isAdminPersonal ? (
               <>
                 <p className="font-mono tabular-nums text-stone-700">
-                  Seller Cost: ৳{order.adminPersonalMeta?.sellerCost ?? 0} • Receiving Price: ৳{order.adminPersonalMeta?.receivingPrice ?? 0}
+                  Cost: ৳{order.adminPersonalMeta?.sellerCost ?? 0}
                 </p>
                 <p className="font-mono tabular-nums font-bold text-[#0d5c3f]">
                   Admin Net Profit: ৳{adminPersonalProfit}
                 </p>
               </>
             ) : (
-              <p className="font-mono tabular-nums font-bold text-[#0d5c3f]">Seller Profit: ৳{profit}</p>
+              <>
+                <p className="font-mono tabular-nums font-bold text-[#0d5c3f]">Seller Profit: ৳{profit}</p>
+                {isAdmin && sellerOrderAdminMetrics && (
+                  <>
+                    <p className="font-mono tabular-nums text-stone-700">
+                      Cost:{' '}
+                      {sellerOrderAdminMetrics.totalCost !== null
+                        ? `৳${sellerOrderAdminMetrics.totalCost}`
+                        : '—'}
+                    </p>
+                    <p className="font-mono tabular-nums font-bold text-[#083b28]">
+                      Admin Profit:{' '}
+                      {sellerOrderAdminMetrics.adminProfit !== null
+                        ? `৳${sellerOrderAdminMetrics.adminProfit}`
+                        : '—'}
+                    </p>
+                  </>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -800,6 +831,7 @@ export function ProductEditorModal({
     condition: string;
     price: number;
     mrp: number;
+    cost: number | null;
     status: string;
     seller_id: string | null;
     description: string;
@@ -813,6 +845,9 @@ export function ProductEditorModal({
   const [category, setCategory] = useState(initial?.category || categories[0] || 'Miniature Bookshelves');
   const [price, setPrice] = useState(initial ? String(initial.price) : '1250');
   const [mrp, setMrp] = useState(initial ? String(initial.mrp) : '1850');
+  const [cost, setCost] = useState(
+    initial?.cost !== null && initial?.cost !== undefined ? String(initial.cost) : ''
+  );
   const [status, setStatus] = useState(initial?.status || 'In Stock');
   const [sellerId, setSellerId] = useState(initial?.seller_id || '');
   const [description, setDescription] = useState(initial?.description || '');
@@ -833,6 +868,14 @@ export function ProductEditorModal({
   );
 
   const profitPreview = Math.max(0, (Number(mrp) || 0) - (Number(price) || 0));
+  const parsedCost =
+    cost.trim() === ''
+      ? null
+      : Number.isFinite(Number(cost))
+      ? Math.max(0, Number(cost))
+      : null;
+  const adminMarginPreview =
+    parsedCost !== null ? (Number(price) || 0) - parsedCost : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -845,6 +888,7 @@ export function ProductEditorModal({
       condition: initial?.condition || 'Handmade',
       price: Math.max(0, Number(price) || 0),
       mrp: Math.max(0, Number(mrp) || 0),
+      cost: parsedCost,
       status,
       seller_id: sellerId || null,
       description,
@@ -910,7 +954,20 @@ export function ProductEditorModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">
+                Cost (৳ — Admin Only)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={cost}
+                onChange={(e) => setCost(e.target.value)}
+                placeholder="Optional"
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
+              />
+            </div>
             <div>
               <label className="block text-xs font-semibold text-stone-700 mb-1">Reseller Price (৳)</label>
               <input
@@ -934,12 +991,19 @@ export function ProductEditorModal({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#0d5c3f] mb-1">Profit (৳)</label>
+              <label className="block text-xs font-semibold text-[#0d5c3f] mb-1">Seller Profit (৳)</label>
               <div className="px-3 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-sm font-mono tabular-nums font-bold text-[#083b28]">
                 ৳{profitPreview}
               </div>
             </div>
           </div>
+          <p className="text-[11px] text-stone-600 -mt-2">
+            Admin Profit per unit (Reseller − Cost):{' '}
+            <strong className="font-mono text-[#083b28]">
+              {adminMarginPreview !== null ? `৳${adminMarginPreview}` : '—'}
+            </strong>{' '}
+            • Cost is hidden from sellers.
+          </p>
 
             <div>
               <label className="block text-xs font-semibold text-stone-700 mb-1">Assigned Seller (Optional)</label>
@@ -1023,7 +1087,6 @@ export function EditOrderModal({
   const [giftNote, setGiftNote] = useState(order.giftNote);
   const [riderPhone, setRiderPhone] = useState(order.riderPhone || '');
   const [sellerCost, setSellerCost] = useState(String(order.adminPersonalMeta?.sellerCost ?? 0));
-  const [receivingPrice, setReceivingPrice] = useState(String(order.adminPersonalMeta?.receivingPrice ?? 0));
   const [itemQtys, setItemQtys] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
     for (const item of order.items) {
@@ -1047,7 +1110,6 @@ export function EditOrderModal({
 
   const numericSubtotal = Math.max(0, Number(subtotal) || 0);
   const numericSellerCost = Math.max(0, Number(sellerCost) || 0);
-  const numericReceivingPrice = Math.max(0, Number(receivingPrice) || 0);
   const liveTotal = Math.max(0, numericSubtotal + (Number(deliveryCharge) || 0) - (Number(advancePaid) || 0));
 
   const resolvedItemsForPreview = order.items.map((item) => {
@@ -1064,6 +1126,13 @@ export function EditOrderModal({
         { ...order, subtotal: numericSubtotal, items: resolvedItemsForPreview },
         products
       );
+  const liveAdminMetrics =
+    !isSellerOnly && !isAdminPersonal
+      ? computeSellerOrderAdminCostAndProfit(
+          { ...order, subtotal: numericSubtotal, items: resolvedItemsForPreview },
+          products
+        )
+      : null;
 
   const handleSubtotalChange = (val: string) => {
     setSubtotal(val);
@@ -1121,7 +1190,6 @@ export function EditOrderModal({
         ? {
             items: order.adminPersonalMeta?.items || [],
             sellerCost: numericSellerCost,
-            receivingPrice: numericReceivingPrice,
             sellingPrice: numericSubtotal,
             deliveryZone: order.adminPersonalMeta?.deliveryZone
           }
@@ -1255,27 +1323,15 @@ export function EditOrderModal({
           </div>
 
           {isAdminPersonal && (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">Seller Cost (৳)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={sellerCost}
-                  onChange={(e) => setSellerCost(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">Receiving Price (৳)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={receivingPrice}
-                  onChange={(e) => setReceivingPrice(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
-                />
-              </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Cost (৳)</label>
+              <input
+                type="number"
+                min={0}
+                value={sellerCost}
+                onChange={(e) => setSellerCost(e.target.value)}
+                className="w-full px-3 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm font-mono tabular-nums"
+              />
             </div>
           )}
 
@@ -1291,6 +1347,22 @@ export function EditOrderModal({
                 </span>
                 <span className="font-bold text-[#083b28]">৳{liveProfit}</span>
               </div>
+            )}
+            {liveAdminMetrics && (
+              <>
+                <div className="flex justify-between items-center">
+                  <span className="text-stone-600 font-sans">Cost:</span>
+                  <span className="font-semibold text-stone-900">
+                    {liveAdminMetrics.totalCost !== null ? `৳${liveAdminMetrics.totalCost}` : '—'}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-stone-600 font-sans">Admin Profit:</span>
+                  <span className="font-bold text-[#083b28]">
+                    {liveAdminMetrics.adminProfit !== null ? `৳${liveAdminMetrics.adminProfit}` : '—'}
+                  </span>
+                </div>
+              </>
             )}
           </div>
 

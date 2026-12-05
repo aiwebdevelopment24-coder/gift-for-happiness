@@ -135,6 +135,15 @@ export interface TestDataRegistry {
   reasons?: Record<string, string>;
 }
 
+export interface MessageReplyQuote {
+  id: string;
+  sender_id: string | null;
+  sender_name: string;
+  text: string;
+  image_url?: string | null;
+  deleted_for_everyone?: boolean;
+}
+
 export interface MessageRow {
   id: string;
   sender_id: string | null;
@@ -142,8 +151,15 @@ export interface MessageRow {
   product_id: string | null;
   order_id: string | null;
   text: string;
+  image_url?: string | null;
   created_at: string;
   deleted_for?: string[];
+  deleted_for_everyone?: boolean;
+  edited_at?: string | null;
+  reply_to_id?: string | null;
+  reply_to?: MessageReplyQuote | null;
+  reactions?: Record<string, string[]>;
+  read_by?: Record<string, string>;
 }
 
 export interface CourierOption {

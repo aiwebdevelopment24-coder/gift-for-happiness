@@ -8,6 +8,7 @@ import {
   type AdminPersonalOrderMeta,
   type ApprovalStatus,
   type CourierOption,
+  type MessageReplyQuote,
   type MessageRow,
   type Order,
   type OrderItem,
@@ -789,38 +790,97 @@ function normalizeWithdrawal(row: any): WithdrawalRequest {
   };
 }
 
-function normalizeMessage(row: any, fallbackDeletedForMap?: Record<string, string[]>): MessageRow {
-  const id = String(row.id);
-  const colDeletedFor = Array.isArray(row?.deleted_for)
-    ? row.deleted_for.map((uid: any) => String(uid)).filter(Boolean)
-    : [];
-  const mapDeletedFor = Array.isArray(fallbackDeletedForMap?.[id])
-    ? fallbackDeletedForMap[id].map((uid) => String(uid)).filter(Boolean)
-    : [];
-  const mergedDeletedFor = Array.from(new Set([...colDeletedFor, ...mapDeletedFor]));
+export const REMOVED_MESSAGE_MARKER = '__GFH_MESSAGE_REMOVED__';
+const DELETED_MESSAGES_SETTINGS_KEY = 'deleted_messages_map';
+const CHAT_METADATA_SETTINGS_KEY = 'chat_metadata_map';
+
+interface ChatMessageMeta {
+  deleted_for_everyone?: boolean;
+  edited_text?: string;
+  edited_at?: string;
+  image_url?: string | null;
+  reply_to_id?: string | null;
+  reply_to?: MessageReplyQuote | null;
+  reactions?: Record<string, string[]>;
+  read_by?: Record<string, string>;
+}
+
+function sanitizeReactionsMap(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, string[]> = {};
+  for (const [emoji, list] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanEmoji = String(emoji || '').trim();
+    if (!cleanEmoji || !Array.isArray(list)) continue;
+    const users = Array.from(new Set(list.map((u) => String(u || '').trim()).filter(Boolean)));
+    if (users.length > 0) out[cleanEmoji] = users;
+  }
+  return out;
+}
+
+function sanitizeReadByMap(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, string> = {};
+  for (const [uid, ts] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanUid = String(uid || '').trim();
+    const cleanTs = String(ts || '').trim();
+    if (cleanUid && cleanTs) out[cleanUid] = cleanTs;
+  }
+  return out;
+}
+
+function sanitizeReplyQuote(raw: unknown): MessageReplyQuote | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const id = String(obj.id || '').trim();
+  if (!id) return null;
+  const rawQuoteImage = typeof obj.image_url === 'string' ? obj.image_url.trim() : '';
   return {
     id,
-    sender_id: row.sender_id ? String(row.sender_id) : null,
-    receiver_id: row.receiver_id ? String(row.receiver_id) : null,
-    product_id: row.product_id ? String(row.product_id) : null,
-    order_id: row.order_id ? String(row.order_id) : null,
-    text: String(row.text || ''),
-    created_at: String(row.created_at || new Date().toISOString()),
-    deleted_for: mergedDeletedFor
+    sender_id: obj.sender_id ? String(obj.sender_id) : null,
+    sender_name: String(obj.sender_name || 'Member').trim() || 'Member',
+    text: String(obj.text || ''),
+    image_url: rawQuoteImage && isSafeUrl(rawQuoteImage) ? rawQuoteImage : null,
+    deleted_for_everyone: obj.deleted_for_everyone === true
   };
 }
 
-export function filterMessagesVisibleToUser(
-  messages: MessageRow[],
-  userId?: string | null
-): MessageRow[] {
-  if (!userId) return messages;
-  return messages.filter(
-    (m) => !Array.isArray(m.deleted_for) || !m.deleted_for.includes(userId)
-  );
+function parseChatMetadataMap(raw: string | undefined): Record<string, ChatMessageMeta> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, ChatMessageMeta> = {};
+    for (const [msgId, val] of Object.entries(parsed)) {
+      if (!msgId || !val || typeof val !== 'object') continue;
+      const entry = val as Record<string, unknown>;
+      const meta: ChatMessageMeta = {};
+      if (entry.deleted_for_everyone === true) meta.deleted_for_everyone = true;
+      if (typeof entry.edited_text === 'string') meta.edited_text = entry.edited_text;
+      if (typeof entry.edited_at === 'string' && entry.edited_at.trim()) {
+        meta.edited_at = entry.edited_at.trim();
+      }
+      if (typeof entry.image_url === 'string') {
+        const cleanImg = entry.image_url.trim();
+        if (cleanImg && isSafeUrl(cleanImg)) {
+          meta.image_url = cleanImg;
+        }
+      }
+      if (typeof entry.reply_to_id === 'string' && entry.reply_to_id.trim()) {
+        meta.reply_to_id = entry.reply_to_id.trim();
+      }
+      const replyQuote = sanitizeReplyQuote(entry.reply_to);
+      if (replyQuote) meta.reply_to = replyQuote;
+      const reactions = sanitizeReactionsMap(entry.reactions);
+      if (Object.keys(reactions).length > 0) meta.reactions = reactions;
+      const readBy = sanitizeReadByMap(entry.read_by);
+      if (Object.keys(readBy).length > 0) meta.read_by = readBy;
+      out[msgId] = meta;
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
-
-const DELETED_MESSAGES_SETTINGS_KEY = 'deleted_messages_map';
 
 function parseDeletedMessagesMap(raw: string | undefined): Record<string, string[]> {
   if (!raw) return {};
@@ -838,6 +898,79 @@ function parseDeletedMessagesMap(raw: string | undefined): Record<string, string
   } catch {
     return {};
   }
+}
+
+function normalizeMessage(
+  row: any,
+  fallbackDeletedForMap?: Record<string, string[]>,
+  chatMetadataMap?: Record<string, ChatMessageMeta>
+): MessageRow {
+  const id = String(row.id);
+  const colDeletedFor = Array.isArray(row?.deleted_for)
+    ? row.deleted_for.map((uid: any) => String(uid)).filter(Boolean)
+    : [];
+  const mapDeletedFor = Array.isArray(fallbackDeletedForMap?.[id])
+    ? fallbackDeletedForMap[id].map((uid) => String(uid)).filter(Boolean)
+    : [];
+  const mergedDeletedFor = Array.from(new Set([...colDeletedFor, ...mapDeletedFor]));
+
+  const meta = chatMetadataMap?.[id];
+  const rawText = String(row.text || '');
+  const deletedForEveryone =
+    row.deleted_for_everyone === true ||
+    rawText === REMOVED_MESSAGE_MARKER ||
+    meta?.deleted_for_everyone === true;
+
+  const resolvedText = deletedForEveryone
+    ? ''
+    : meta?.edited_at && typeof meta.edited_text === 'string'
+    ? meta.edited_text
+    : rawText;
+
+  const rawMetaImage = typeof meta?.image_url === 'string' ? meta.image_url.trim() : '';
+  const rawRowImage = typeof row?.image_url === 'string' ? row.image_url.trim() : '';
+  const resolvedImage = rawMetaImage || rawRowImage;
+
+  return {
+    id,
+    sender_id: row.sender_id ? String(row.sender_id) : null,
+    receiver_id: row.receiver_id ? String(row.receiver_id) : null,
+    product_id: row.product_id ? String(row.product_id) : null,
+    order_id: row.order_id ? String(row.order_id) : null,
+    text: resolvedText,
+    image_url: deletedForEveryone
+      ? null
+      : resolvedImage && isSafeUrl(resolvedImage)
+      ? resolvedImage
+      : null,
+    created_at: String(row.created_at || new Date().toISOString()),
+    deleted_for: mergedDeletedFor,
+    deleted_for_everyone: deletedForEveryone,
+    edited_at: deletedForEveryone ? null : meta?.edited_at || row.edited_at || null,
+    reply_to_id: deletedForEveryone ? null : meta?.reply_to_id || row.reply_to_id || null,
+    reply_to: deletedForEveryone ? null : meta?.reply_to || null,
+    reactions: deletedForEveryone ? {} : meta?.reactions || {},
+    read_by: meta?.read_by || {}
+  };
+}
+
+export function filterMessagesVisibleToUser(
+  messages: MessageRow[],
+  userId?: string | null
+): MessageRow[] {
+  if (!userId) return messages;
+  return messages.filter(
+    (m) => !Array.isArray(m.deleted_for) || !m.deleted_for.includes(userId)
+  );
+}
+
+export function filterCountableMessages(
+  messages: MessageRow[],
+  userId?: string | null
+): MessageRow[] {
+  return filterMessagesVisibleToUser(messages, userId).filter(
+    (m) => m.deleted_for_everyone !== true
+  );
 }
 
 export async function upsertSiteSetting(client: SupabaseClient, key: string, value: string): Promise<void> {
@@ -1012,6 +1145,7 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
   couriers: CourierOption[];
   testDataRegistry: TestDataRegistry;
   deletedMessagesMap: Record<string, string[]>;
+  chatMetadataMap: Record<string, ChatMessageMeta>;
   productCostsMap: Record<string, number>;
   geminiApiKey: string;
 }> {
@@ -1090,6 +1224,7 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
 
   const testDataRegistry = parseTestDataRegistry(map.get('test_data_registry'));
   const deletedMessagesMap = parseDeletedMessagesMap(map.get(DELETED_MESSAGES_SETTINGS_KEY));
+  const chatMetadataMap = parseChatMetadataMap(map.get(CHAT_METADATA_SETTINGS_KEY));
   const productCostsMap = parseProductCostsMap(map.get(PRODUCT_COSTS_SETTINGS_KEY));
   const geminiApiKey = (map.get(GEMINI_API_KEY_SETTINGS_KEY) ?? '').trim();
 
@@ -1099,6 +1234,7 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
     couriers,
     testDataRegistry,
     deletedMessagesMap,
+    chatMetadataMap,
     productCostsMap,
     geminiApiKey
   };
@@ -1179,7 +1315,7 @@ export async function fetchAllAppData(
     return { ...wdr, is_test: isExplicitTestWithdrawal(wdr, testDataRegistry) };
   });
   const messages = (messagesRes.data || []).map((row: any) =>
-    normalizeMessage(row, publicConfig.deletedMessagesMap)
+    normalizeMessage(row, publicConfig.deletedMessagesMap, publicConfig.chatMetadataMap)
   );
 
   return {
@@ -2122,11 +2258,19 @@ export async function deleteUserInDb(
     }
   }
 
-  // 1. Delete messages sent or received by this user
+  // 1. Delete messages sent or received by this user (and prune their chat metadata)
+  const { data: userMessages } = await client
+    .from('messages')
+    .select('id')
+    .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`);
+  const userMessageIds = (userMessages || []).map((row: any) => String(row.id || '')).filter(Boolean);
   const { error: sentMsgErr } = await client.from('messages').delete().eq('sender_id', userId);
   if (sentMsgErr) throw sentMsgErr;
   const { error: recvMsgErr } = await client.from('messages').delete().eq('receiver_id', userId);
   if (recvMsgErr) throw recvMsgErr;
+  if (userMessageIds.length > 0) {
+    await pruneChatMetadataInDb(client, userMessageIds).catch(() => {});
+  }
 
   // 2. Delete orders placed by this user (already safety-checked in testOnly mode)
   if (orderIds.length > 0) {
@@ -2173,6 +2317,60 @@ export async function updateProfileInDb(
   if (error) throw error;
 }
 
+async function loadChatMetadataMap(client: SupabaseClient): Promise<Record<string, ChatMessageMeta>> {
+  const { data: settingRow, error } = await client
+    .from('site_settings')
+    .select('value')
+    .eq('key', CHAT_METADATA_SETTINGS_KEY)
+    .maybeSingle();
+  if (error) throw error;
+  return parseChatMetadataMap(settingRow?.value);
+}
+
+async function saveChatMetadataMap(
+  client: SupabaseClient,
+  map: Record<string, ChatMessageMeta>
+): Promise<void> {
+  await upsertSiteSetting(client, CHAT_METADATA_SETTINGS_KEY, JSON.stringify(map));
+}
+
+async function pruneChatMetadataInDb(
+  client: SupabaseClient,
+  messageIds: string[]
+): Promise<void> {
+  const idSet = new Set(messageIds.filter(Boolean));
+  if (idSet.size === 0) return;
+
+  const metaMap = await loadChatMetadataMap(client).catch(() => ({} as Record<string, ChatMessageMeta>));
+  let metaChanged = false;
+  for (const id of idSet) {
+    if (Object.prototype.hasOwnProperty.call(metaMap, id)) {
+      delete metaMap[id];
+      metaChanged = true;
+    }
+  }
+  if (metaChanged) {
+    await saveChatMetadataMap(client, metaMap).catch(() => {});
+  }
+
+  const { data: delRow } = await client
+    .from('site_settings')
+    .select('value')
+    .eq('key', DELETED_MESSAGES_SETTINGS_KEY)
+    .maybeSingle();
+  const delMap = parseDeletedMessagesMap(delRow?.value);
+  let delChanged = false;
+  for (const id of idSet) {
+    if (Object.prototype.hasOwnProperty.call(delMap, id)) {
+      delete delMap[id];
+      delChanged = true;
+    }
+  }
+  if (delChanged) {
+    await upsertSiteSetting(client, DELETED_MESSAGES_SETTINGS_KEY, JSON.stringify(delMap)).catch(() => {});
+  }
+}
+
 export async function sendMessageInDb(
   client: SupabaseClient,
   input: {
@@ -2180,22 +2378,159 @@ export async function sendMessageInDb(
     receiver_id: string | null;
     product_id?: string | null;
     order_id?: string | null;
-    text: string;
+    text?: string;
+    image_url?: string | null;
+    reply_to?: MessageReplyQuote | null;
   }
 ): Promise<MessageRow> {
+  const trimmedText = String(input.text || '').trim();
+  const rawImageUrl = String(input.image_url || '').trim();
+  const validImageUrl = rawImageUrl && isSafeUrl(rawImageUrl) ? rawImageUrl : '';
+  if (!trimmedText && !validImageUrl) {
+    throw new Error('Enter a message or attach a photo before sending.');
+  }
+
   const row = {
     id: generateUuid(),
     sender_id: input.sender_id,
     receiver_id: input.receiver_id || null,
     product_id: input.product_id || null,
     order_id: input.order_id || null,
-    text: input.text.trim(),
+    text: trimmedText,
     created_at: new Date().toISOString()
   };
 
   const { error } = await client.from('messages').insert(row);
   if (error) throw error;
-  return normalizeMessage(row);
+
+  let metaMap: Record<string, ChatMessageMeta> | undefined;
+  if (input.reply_to?.id || validImageUrl) {
+    const map = await loadChatMetadataMap(client);
+    const metaEntry: ChatMessageMeta = {};
+    if (validImageUrl) {
+      metaEntry.image_url = validImageUrl;
+    }
+    if (input.reply_to?.id) {
+      const rawQuoteImage = typeof input.reply_to.image_url === 'string' ? input.reply_to.image_url.trim() : '';
+      metaEntry.reply_to_id = input.reply_to.id;
+      metaEntry.reply_to = {
+        id: input.reply_to.id,
+        sender_id: input.reply_to.sender_id,
+        sender_name: input.reply_to.sender_name,
+        text: String(input.reply_to.text || '').slice(0, 180),
+        image_url: rawQuoteImage && isSafeUrl(rawQuoteImage) ? rawQuoteImage : null,
+        deleted_for_everyone: input.reply_to.deleted_for_everyone === true
+      };
+    }
+    map[row.id] = metaEntry;
+    await saveChatMetadataMap(client, map);
+    metaMap = map;
+  }
+
+  return normalizeMessage(row, undefined, metaMap);
+}
+
+export async function editMessageInDb(
+  client: SupabaseClient,
+  message: Pick<MessageRow, 'id' | 'sender_id' | 'deleted_for_everyone'>,
+  currentUserId: string,
+  nextText: string
+): Promise<{ text: string; edited_at: string }> {
+  if (!currentUserId) {
+    throw new Error('Sign in required to edit a message.');
+  }
+  if (!message.sender_id || message.sender_id !== currentUserId) {
+    throw new Error('You can only edit your own messages.');
+  }
+  if (message.deleted_for_everyone) {
+    throw new Error('Removed messages cannot be edited.');
+  }
+  const trimmed = nextText.trim();
+  if (!trimmed) {
+    throw new Error('Message cannot be empty.');
+  }
+
+  const editedAt = new Date().toISOString();
+  // Best-effort update on messages.text (continues to chat_metadata_map even if RLS blocks direct UPDATE)
+  await client.from('messages').update({ text: trimmed }).eq('id', message.id);
+
+  const map = await loadChatMetadataMap(client);
+  map[message.id] = {
+    ...(map[message.id] || {}),
+    edited_text: trimmed,
+    edited_at: editedAt
+  };
+  await saveChatMetadataMap(client, map);
+  return { text: trimmed, edited_at: editedAt };
+}
+
+export async function toggleMessageReactionInDb(
+  client: SupabaseClient,
+  messageId: string,
+  currentUserId: string,
+  emoji: string
+): Promise<Record<string, string[]>> {
+  if (!currentUserId) {
+    throw new Error('Sign in required to react to a message.');
+  }
+  const cleanEmoji = String(emoji || '').trim();
+  if (!cleanEmoji) return {};
+
+  const map = await loadChatMetadataMap(client);
+  const entry = map[messageId] || {};
+  if (entry.deleted_for_everyone) return {};
+
+  const reactions = sanitizeReactionsMap(entry.reactions);
+  const alreadyHasThisEmoji = (reactions[cleanEmoji] || []).includes(currentUserId);
+
+  // Like Messenger, each user holds at most one reaction per message
+  for (const key of Object.keys(reactions)) {
+    const filtered = reactions[key].filter((uid) => uid !== currentUserId);
+    if (filtered.length > 0) reactions[key] = filtered;
+    else delete reactions[key];
+  }
+  if (!alreadyHasThisEmoji) {
+    reactions[cleanEmoji] = [...(reactions[cleanEmoji] || []), currentUserId];
+  }
+
+  map[messageId] = {
+    ...entry,
+    reactions
+  };
+  await saveChatMetadataMap(client, map);
+  return reactions;
+}
+
+export async function markMessagesSeenInDb(
+  client: SupabaseClient,
+  messageIds: string[],
+  currentUserId: string
+): Promise<Record<string, string>> {
+  if (!currentUserId || !messageIds || messageIds.length === 0) return {};
+  const uniqueIds = Array.from(new Set(messageIds.map((id) => String(id || '').trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return {};
+
+  const map = await loadChatMetadataMap(client);
+  const nowIso = new Date().toISOString();
+  const updated: Record<string, string> = {};
+  let changed = false;
+
+  for (const id of uniqueIds) {
+    const entry = map[id] || {};
+    if (entry.deleted_for_everyone) continue;
+    const readBy = sanitizeReadByMap(entry.read_by);
+    if (!readBy[currentUserId]) {
+      readBy[currentUserId] = nowIso;
+      map[id] = { ...entry, read_by: readBy };
+      updated[id] = nowIso;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    await saveChatMetadataMap(client, map);
+  }
+  return updated;
 }
 
 export async function deleteMessageForMeInDb(
@@ -2265,6 +2600,30 @@ export async function deleteMessageForMeInDb(
   return nextList;
 }
 
+export async function deleteMessageForEveryoneInDb(
+  client: SupabaseClient,
+  message: Pick<MessageRow, 'id' | 'sender_id'>,
+  currentUserId: string
+): Promise<void> {
+  if (!currentUserId) {
+    throw new Error('Sign in required to delete a message.');
+  }
+  if (!message.sender_id || message.sender_id !== currentUserId) {
+    throw new Error('You can only delete your own messages.');
+  }
+
+  // Wipe text in messages row (best-effort) so original text is removed from DB too
+  await client.from('messages').update({ text: REMOVED_MESSAGE_MARKER }).eq('id', message.id);
+
+  const map = await loadChatMetadataMap(client);
+  const existingReadBy = map[message.id]?.read_by;
+  map[message.id] = {
+    deleted_for_everyone: true,
+    ...(existingReadBy ? { read_by: existingReadBy } : {})
+  };
+  await saveChatMetadataMap(client, map);
+}
+
 export async function deleteMessageInDb(client: SupabaseClient, messageId: string): Promise<void> {
   const { error } = await client.from('messages').delete().eq('id', messageId);
   if (error) throw error;
@@ -2277,6 +2636,7 @@ export async function deleteMessageInDb(client: SupabaseClient, messageId: strin
   if (check) {
     throw new Error('Message could not be permanently deleted (permission denied or still referenced).');
   }
+  await pruneChatMetadataInDb(client, [messageId]).catch(() => {});
 }
 
 export async function deleteAllTestDataInDb(

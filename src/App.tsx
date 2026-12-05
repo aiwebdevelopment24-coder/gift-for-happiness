@@ -46,16 +46,19 @@ import {
   createOrderWithItemsInDb,
   createProductInDb,
   createWithdrawalInDb,
+  deleteMessageForEveryoneInDb,
   deleteMessageForMeInDb,
   deleteOrderInDb,
   deleteProductInDb,
   deleteUserInDb,
   deleteWithdrawalInDb,
+  editMessageInDb,
   ensureProfileAndWallet,
   ensureWalletRow,
   fetchAllAppData,
   fetchProfileById,
   fetchSitePublicConfig,
+  filterCountableMessages,
   filterMessagesVisibleToUser,
   formatOrderItemsCourierNote,
   GEMINI_API_KEY_SETTINGS_KEY,
@@ -67,6 +70,7 @@ import {
   isAdminPersonalOrder,
   isOrderAssignedToSeller,
   isSafeUrl,
+  markMessagesSeenInDb,
   MIN_WITHDRAWAL_AMOUNT,
   persistOrderCourierBookingInDb,
   rejectWithdrawalInDb,
@@ -75,6 +79,7 @@ import {
   setWalletRow,
   shortOrderCode,
   shortWithdrawalCode,
+  toggleMessageReactionInDb,
   updateOrderWithWalletSync,
   updateProductInDb,
   updateProfileInDb,
@@ -97,7 +102,7 @@ import {
   pruneDeletedTestIdsInDb
 } from './lib/testData';
 import { AuthScreen } from './components/AuthScreen';
-import { ChatPanel } from './components/ChatPanel';
+import { ChatPanel, type TypingParticipant } from './components/ChatPanel';
 import { DailySection } from './components/DailySection';
 import { HeroSection } from './components/HeroSection';
 import { ImageUpload } from './components/ImageUpload';
@@ -119,6 +124,7 @@ import {
   EMPTY_TEST_DATA_REGISTRY,
   ORDER_STATUSES,
   type CourierOption,
+  type MessageReplyQuote,
   type MessageRow,
   type Order,
   type OrderStatus,
@@ -283,10 +289,12 @@ export default function App() {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const authFlowBusyRef = useRef(false);
 
-  // Chat context
+  // Chat context & realtime typing state
   const [chatPartnerId, setChatPartnerId] = useState<string | null>(null);
   const [chatProductId, setChatProductId] = useState<string | null>(null);
   const [chatOrderId, setChatOrderId] = useState<string | null>(null);
+  const [typingByChannel, setTypingByChannel] = useState<Record<string, TypingParticipant[]>>({});
+  const chatRealtimeRef = useRef<any>(null);
 
   // Catalog filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -733,6 +741,11 @@ export default function App() {
     [messages, currentUser?.id]
   );
 
+  const countableMessages = useMemo(
+    () => filterCountableMessages(messages, currentUser?.id),
+    [messages, currentUser?.id]
+  );
+
   const sellerVisibleMessagesCount = useMemo(() => {
     if (!currentUser) return 0;
     const approvedGroupMemberIds = new Set<string>();
@@ -744,13 +757,13 @@ export default function App() {
     const isEligibleGroup =
       currentUser.role === 'admin' ||
       (currentUser.role === 'seller' && currentUser.status === 'approved');
-    return visibleMessages.filter((m) => {
+    return countableMessages.filter((m) => {
       if (m.receiver_id === null) {
         return isEligibleGroup && (!m.sender_id || approvedGroupMemberIds.has(m.sender_id));
       }
       return m.sender_id === currentUser.id || m.receiver_id === currentUser.id;
     }).length;
-  }, [visibleMessages, currentUser, profiles]);
+  }, [countableMessages, currentUser, profiles]);
 
   // Admin: Test-purpose records (strictly auto-flagged TEST markers or registry entries)
   const testOrdersList = useMemo(
@@ -1886,30 +1899,127 @@ export default function App() {
     }
   };
 
-  // Messaging handler
+  // Realtime channel for live typing indicators & cross-client chat updates
+  useEffect(() => {
+    const client = getSupabaseClient();
+    if (!client || !supabaseReady || !currentUser?.id) return;
+
+    const channel = client.channel('gfh-chat-realtime', {
+      config: { broadcast: { self: false } }
+    });
+
+    channel
+      .on('broadcast', { event: 'typing' }, ({ payload }: { payload: any }) => {
+        const channelKey = String(payload?.channelKey || '');
+        const userId = String(payload?.userId || '');
+        const userName = String(payload?.userName || 'Member');
+        const isTyping = payload?.isTyping === true;
+        if (!channelKey || !userId || userId === currentUser.id) return;
+
+        setTypingByChannel((prev) => {
+          const existing = (prev[channelKey] || []).filter(
+            (t) => t.userId !== userId && t.expiresAt > Date.now()
+          );
+          if (isTyping) {
+            return {
+              ...prev,
+              [channelKey]: [
+                ...existing,
+                { userId, userName, expiresAt: Date.now() + 4000 }
+              ]
+            };
+          }
+          return { ...prev, [channelKey]: existing };
+        });
+      })
+      .on('broadcast', { event: 'chat_sync' }, () => {
+        void refreshAllData();
+      })
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'messages' },
+        () => {
+          void refreshAllData();
+        }
+      )
+      .subscribe();
+
+    chatRealtimeRef.current = channel;
+    return () => {
+      chatRealtimeRef.current = null;
+      void client.removeChannel(channel);
+    };
+  }, [supabaseReady, currentUser?.id, refreshAllData]);
+
+  // Prune expired typing indicators automatically
+  useEffect(() => {
+    const hasTyping = Object.values(typingByChannel).some((list) => list.length > 0);
+    if (!hasTyping) return;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setTypingByChannel((prev) => {
+        let changed = false;
+        const next: Record<string, TypingParticipant[]> = {};
+        for (const [k, list] of Object.entries(prev)) {
+          const active = list.filter((t) => t.expiresAt > now);
+          if (active.length !== list.length) changed = true;
+          if (active.length > 0) next[k] = active;
+        }
+        return changed ? next : prev;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [typingByChannel]);
+
+  const broadcastChatEvent = useCallback((event: 'typing' | 'chat_sync', payload: Record<string, any>) => {
+    const ch = chatRealtimeRef.current;
+    if (!ch) return;
+    void ch.send({ type: 'broadcast', event, payload });
+  }, []);
+
+  const handleTypingChange = useCallback(
+    (channelKey: string, isTyping: boolean) => {
+      if (!currentUser) return;
+      broadcastChatEvent('typing', {
+        channelKey,
+        userId: currentUser.id,
+        userName: currentUser.name || 'Member',
+        isTyping
+      });
+    },
+    [broadcastChatEvent, currentUser]
+  );
+
+  // Messaging handlers (Messenger-style)
   const handleSendMessage = async (payload: {
     receiver_id: string | null;
     product_id?: string | null;
     order_id?: string | null;
     text: string;
+    image_url?: string | null;
+    reply_to?: MessageReplyQuote | null;
   }) => {
     const client = getSupabaseClient();
     if (!client || !currentUser) return;
     try {
-      await sendMessageInDb(client, {
+      const created = await sendMessageInDb(client, {
         sender_id: currentUser.id,
         receiver_id: payload.receiver_id,
         product_id: payload.product_id || null,
         order_id: payload.order_id || null,
-        text: payload.text
+        text: payload.text,
+        image_url: payload.image_url || null,
+        reply_to: payload.reply_to || null
       });
+      setMessages((prev) => [...prev, created]);
+      broadcastChatEvent('chat_sync', { msgId: created.id });
       await refreshAllData();
     } catch (err: any) {
       showToast(`Could not send message: ${err?.message || 'Error'}`);
     }
   };
 
-  const handleDeleteMessage = async (msg: MessageRow) => {
+  const handleDeleteMessageForMe = async (msg: MessageRow) => {
     const client = getSupabaseClient();
     if (!client || !currentUser) return;
     if (msg.sender_id !== currentUser.id) {
@@ -1930,6 +2040,103 @@ export default function App() {
       setBusy(false);
     }
   };
+
+  const handleDeleteMessageForEveryone = async (msg: MessageRow) => {
+    const client = getSupabaseClient();
+    if (!client || !currentUser) return;
+    if (msg.sender_id !== currentUser.id) {
+      showToast('You can only delete your own messages.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await deleteMessageForEveryoneInDb(client, msg, currentUser.id);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id
+            ? {
+                ...m,
+                deleted_for_everyone: true,
+                text: '',
+                image_url: null,
+                edited_at: null,
+                reply_to_id: null,
+                reply_to: null,
+                reactions: {}
+              }
+            : m
+        )
+      );
+      broadcastChatEvent('chat_sync', { msgId: msg.id });
+      await refreshAllData();
+      showToast('Message deleted for everyone.');
+    } catch (err: any) {
+      showToast(`Could not delete message: ${err?.message || 'Error'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEditMessage = async (msg: MessageRow, nextText: string) => {
+    const client = getSupabaseClient();
+    if (!client || !currentUser) return;
+    if (msg.sender_id !== currentUser.id) {
+      showToast('You can only edit your own messages.');
+      return;
+    }
+    try {
+      const res = await editMessageInDb(client, msg, currentUser.id, nextText);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id ? { ...m, text: res.text, edited_at: res.edited_at } : m
+        )
+      );
+      broadcastChatEvent('chat_sync', { msgId: msg.id });
+      await refreshAllData();
+      showToast('Message edited.');
+    } catch (err: any) {
+      showToast(`Could not edit message: ${err?.message || 'Error'}`);
+    }
+  };
+
+  const handleToggleReaction = async (msg: MessageRow, emoji: string) => {
+    const client = getSupabaseClient();
+    if (!client || !currentUser || msg.deleted_for_everyone) return;
+    try {
+      const reactions = await toggleMessageReactionInDb(client, msg.id, currentUser.id, emoji);
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, reactions } : m))
+      );
+      broadcastChatEvent('chat_sync', { msgId: msg.id });
+    } catch (err: any) {
+      showToast(`Could not update reaction: ${err?.message || 'Error'}`);
+    }
+  };
+
+  const handleMarkMessagesSeen = useCallback(
+    async (messageIds: string[]) => {
+      const client = getSupabaseClient();
+      if (!client || !currentUser || messageIds.length === 0) return;
+      const idSet = new Set(messageIds);
+      const nowIso = new Date().toISOString();
+      setMessages((prev) =>
+        prev.map((m) =>
+          idSet.has(m.id) && !m.read_by?.[currentUser.id]
+            ? { ...m, read_by: { ...(m.read_by || {}), [currentUser.id]: nowIso } }
+            : m
+        )
+      );
+      try {
+        const updated = await markMessagesSeenInDb(client, messageIds, currentUser.id);
+        if (Object.keys(updated).length > 0) {
+          broadcastChatEvent('chat_sync', { seenBy: currentUser.id });
+        }
+      } catch {
+        // Non-fatal
+      }
+    },
+    [broadcastChatEvent, currentUser]
+  );
 
   if (booting) {
     return (
@@ -1984,7 +2191,7 @@ export default function App() {
     { tab: 'resellers', label: 'Applications', icon: ShieldCheck, badge: pendingSellers.length },
     { tab: 'payouts', label: 'Payouts', icon: Wallet, badge: withdrawals.length },
     { tab: 'users', label: 'Users', icon: Users, badge: profiles.length },
-    { tab: 'messages', label: 'Messages', icon: MessageCircle, badge: visibleMessages.length },
+    { tab: 'messages', label: 'Messages', icon: MessageCircle, badge: countableMessages.length },
     { tab: 'settings', label: 'Site Settings', icon: Settings }
   ];
 
@@ -3040,10 +3247,18 @@ export default function App() {
                 messages={visibleMessages}
                 products={products}
                 orders={mySellerOrders}
+                cloudinaryCloudName={siteSettings.cloudinaryCloudName}
+                cloudinaryUploadPreset={siteSettings.cloudinaryUploadPreset}
                 initialProductId={chatProductId}
                 initialOrderId={chatOrderId}
+                typingByChannel={typingByChannel}
+                onTypingChange={handleTypingChange}
                 onSendMessage={handleSendMessage}
-                onDeleteMessage={handleDeleteMessage}
+                onDeleteMessageForMe={handleDeleteMessageForMe}
+                onDeleteMessageForEveryone={handleDeleteMessageForEveryone}
+                onEditMessage={handleEditMessage}
+                onToggleReaction={handleToggleReaction}
+                onMarkMessagesSeen={handleMarkMessagesSeen}
                 onRefresh={() => refreshAllData()}
               />
             )}
@@ -4844,11 +5059,19 @@ export default function App() {
                 messages={visibleMessages}
                 products={products}
                 orders={orders}
+                cloudinaryCloudName={siteSettings.cloudinaryCloudName}
+                cloudinaryUploadPreset={siteSettings.cloudinaryUploadPreset}
                 initialPartnerId={chatPartnerId}
                 initialProductId={chatProductId}
                 initialOrderId={chatOrderId}
+                typingByChannel={typingByChannel}
+                onTypingChange={handleTypingChange}
                 onSendMessage={handleSendMessage}
-                onDeleteMessage={handleDeleteMessage}
+                onDeleteMessageForMe={handleDeleteMessageForMe}
+                onDeleteMessageForEveryone={handleDeleteMessageForEveryone}
+                onEditMessage={handleEditMessage}
+                onToggleReaction={handleToggleReaction}
+                onMarkMessagesSeen={handleMarkMessagesSeen}
                 onRefresh={() => refreshAllData()}
               />
             )}

@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   BookOpen,
+  Calculator,
   ClipboardList,
   Clock,
   Copy,
@@ -36,6 +37,7 @@ import {
 import { initSupabase, getSupabaseClient } from './lib/supabase';
 import {
   approveWithdrawalAtomic,
+  computeAdminAccounting,
   computeAdminPersonalOrderProfit,
   computeOrderProfit,
   computeOrderTotal,
@@ -101,6 +103,7 @@ import {
   isExplicitTestWithdrawal,
   pruneDeletedTestIdsInDb
 } from './lib/testData';
+import { AdminAccountingPanel } from './components/AdminAccountingPanel';
 import { AuthScreen } from './components/AuthScreen';
 import { ChatPanel, type TypingParticipant } from './components/ChatPanel';
 import { DailySection } from './components/DailySection';
@@ -139,6 +142,7 @@ import {
 
 type SellerTab = 'catalog' | 'order-entry' | 'orders' | 'wallet' | 'messages' | 'profile';
 type AdminTab =
+  | 'accounting'
   | 'catalog'
   | 'couriers'
   | 'orders'
@@ -663,6 +667,18 @@ export default function App() {
       totalAdminProfit
     };
   }, [adminPersonalOrders]);
+
+  const adminAccounting = useMemo(
+    () =>
+      computeAdminAccounting({
+        orders,
+        products,
+        withdrawals,
+        wallets,
+        profiles
+      }),
+    [orders, products, withdrawals, wallets, profiles]
+  );
 
   const sellerOrderDraftFullTotal = useMemo(() => {
     const subtotal = products
@@ -2184,6 +2200,7 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
   }> = [
+    { tab: 'accounting', label: 'হিসাব (Accounting)', icon: Calculator },
     { tab: 'catalog', label: 'Products', icon: Package, badge: products.length },
     { tab: 'couriers', label: 'Couriers', icon: Truck, badge: couriers.length },
     { tab: 'orders', label: 'All Orders', icon: ShoppingBag, badge: orders.length },
@@ -3368,6 +3385,16 @@ export default function App() {
         {/* ============================================================ */}
         {isAdmin && (
           <div className="space-y-6">
+
+            {/* ADMIN: ACCOUNTING (হিসাব) */}
+            {adminTab === 'accounting' && (
+              <AdminAccountingPanel
+                summary={adminAccounting}
+                busy={busy}
+                onRefresh={() => refreshAllData()}
+                onNavigate={(tab) => setAdminTab(tab)}
+              />
+            )}
 
             {/* ADMIN: PRODUCTS (HOME) */}
             {adminTab === 'catalog' && (

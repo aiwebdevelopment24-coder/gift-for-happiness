@@ -337,6 +337,263 @@ export function computeSellerOrderAdminCostAndProfit(
   return { totalCost, adminProfit };
 }
 
+export interface AdminAccountingSummary {
+  sellers: {
+    totalOrders: number;
+    activeOrders: number;
+    deliveredOrders: number;
+    cancelledOrReturnedOrders: number;
+    totalSellers: number;
+    approvedSellers: number;
+    totalProducts: number;
+    totalSales: number;
+    totalSellerCost: number;
+    totalDeliveryCharges: number;
+    totalProfit: number;
+    deliveredProfit: number;
+    totalAdvanceReceived: number;
+    totalCodDue: number;
+    totalPaidOutToSellers: number;
+    pendingWithdrawalsAmount: number;
+    totalPendingWalletProfit: number;
+    totalAvailableWalletBalance: number;
+    totalPendingPayouts: number;
+  };
+  adminPersonal: {
+    totalBookings: number;
+    activeBookings: number;
+    deliveredBookings: number;
+    cancelledOrReturnedBookings: number;
+    totalSales: number;
+    totalSellingPrice: number;
+    totalSellerCost: number;
+    totalDeliveryCharges: number;
+    totalAdvanceReceived: number;
+    totalCodDue: number;
+    totalAdminProfit: number;
+    deliveredAdminProfit: number;
+  };
+  resellerAdminProfit: {
+    totalAdminProfit: number;
+    deliveredAdminProfit: number;
+    totalProductCost: number;
+    ordersWithCostCount: number;
+    costNotSetCount: number;
+    productsWithoutCostCount: number;
+  };
+}
+
+export function computeAdminAccounting(input: {
+  orders: Order[];
+  products: Product[];
+  withdrawals: WithdrawalRequest[];
+  wallets: WalletRow[];
+  profiles: Profile[];
+}): AdminAccountingSummary {
+  const orders = input.orders || [];
+  const products = input.products || [];
+  const withdrawals = input.withdrawals || [];
+  const wallets = input.wallets || [];
+  const profiles = input.profiles || [];
+
+  const sellerProfiles = profiles.filter((p) => p.role === 'seller');
+  const adminIds = new Set(
+    profiles
+      .filter(
+        (p) =>
+          p.role === 'admin' ||
+          String(p.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase()
+      )
+      .map((p) => p.id)
+  );
+
+  // Partition orders strictly: seller orders vs admin-personal bookings
+  const sellerOrders = orders.filter((o) => !isAdminPersonalOrder(o));
+  const adminPersonalOrders = orders.filter((o) => isAdminPersonalOrder(o));
+
+  // Block 1 & Block 3 metrics computed from seller orders only
+  let sellerActiveOrders = 0;
+  let sellerDeliveredOrders = 0;
+  let sellerCancelledOrReturnedOrders = 0;
+  let sellerTotalSales = 0;
+  let sellerTotalCost = 0;
+  let sellerTotalDeliveryCharges = 0;
+  let sellerTotalProfit = 0;
+  let sellerDeliveredProfit = 0;
+  let sellerTotalAdvance = 0;
+  let sellerTotalCodDue = 0;
+
+  let resellerAdminProfitTotal = 0;
+  let resellerDeliveredAdminProfit = 0;
+  let resellerProductCostTotal = 0;
+  let ordersWithCostCount = 0;
+  let costNotSetCount = 0;
+
+  for (const o of sellerOrders) {
+    const isCancelledOrReturned = o.status === 'Cancelled' || o.status === 'Returned';
+    const isDelivered = o.status === 'Delivered';
+    if (isCancelledOrReturned) {
+      sellerCancelledOrReturnedOrders += 1;
+      continue;
+    }
+
+    sellerActiveOrders += 1;
+    if (isDelivered) {
+      sellerDeliveredOrders += 1;
+    }
+
+    const subtotal = Math.max(0, Number(o.subtotal) || 0);
+    const delivery = Math.max(0, Number(o.delivery_charge) || 0);
+    const advance = Math.max(0, Number(o.advancePaid) || 0);
+    const orderProfit = computeOrderProfit(o, products);
+
+    sellerTotalSales += subtotal + delivery;
+    sellerTotalDeliveryCharges += delivery;
+    sellerTotalAdvance += advance;
+    sellerTotalCodDue += computeOrderTotal(o);
+    sellerTotalProfit += orderProfit;
+    if (isDelivered) {
+      sellerDeliveredProfit += orderProfit;
+    }
+
+    for (const item of o.items || []) {
+      const prod = products.find((p) => p.id === item.product_id);
+      const qty = Math.max(1, Number(item.qty) || 1);
+      const resellerUnitPrice = Math.max(0, Number(prod?.price) || 0);
+      sellerTotalCost += resellerUnitPrice * qty;
+    }
+
+    // Block 3: Admin profit from seller orders = sum of (reseller price - catalog cost) * qty
+    // Orders whose product has no cost set contribute 0 and are counted in costNotSetCount
+    const { totalCost, adminProfit } = computeSellerOrderAdminCostAndProfit(o, products);
+    if (adminProfit !== null && totalCost !== null) {
+      resellerProductCostTotal += totalCost;
+      resellerAdminProfitTotal += adminProfit;
+      ordersWithCostCount += 1;
+      if (isDelivered) {
+        resellerDeliveredAdminProfit += adminProfit;
+      }
+    } else {
+      costNotSetCount += 1;
+    }
+  }
+
+  // Payouts & seller wallet balances (strictly excluding admin IDs)
+  let totalPaidOutToSellers = 0;
+  let pendingWithdrawalsAmount = 0;
+  for (const wdr of withdrawals) {
+    if (wdr.user_id && adminIds.has(wdr.user_id)) continue;
+    const amt = Math.max(0, Number(wdr.amount) || 0);
+    if (wdr.status === 'Approved') {
+      totalPaidOutToSellers += amt;
+    } else if (wdr.status === 'Pending') {
+      pendingWithdrawalsAmount += amt;
+    }
+  }
+
+  let totalPendingWalletProfit = 0;
+  let totalAvailableWalletBalance = 0;
+  for (const wallet of wallets) {
+    if (adminIds.has(wallet.user_id)) continue;
+    totalPendingWalletProfit += Math.max(0, Number(wallet.pending_profit) || 0);
+    totalAvailableWalletBalance += Math.max(0, Number(wallet.available_balance) || 0);
+  }
+
+  // Block 2: Admin-personal bookings (Prompt 4 — never mixed into seller totals or Block 3)
+  let adminPersonalActiveBookings = 0;
+  let adminPersonalDeliveredBookings = 0;
+  let adminPersonalCancelledOrReturnedBookings = 0;
+  let adminPersonalTotalSales = 0;
+  let adminPersonalTotalSellingPrice = 0;
+  let adminPersonalTotalSellerCost = 0;
+  let adminPersonalTotalDeliveryCharges = 0;
+  let adminPersonalTotalAdvance = 0;
+  let adminPersonalTotalCodDue = 0;
+  let adminPersonalTotalProfit = 0;
+  let adminPersonalDeliveredProfit = 0;
+
+  for (const o of adminPersonalOrders) {
+    const isCancelledOrReturned = o.status === 'Cancelled' || o.status === 'Returned';
+    const isDelivered = o.status === 'Delivered';
+    if (isCancelledOrReturned) {
+      adminPersonalCancelledOrReturnedBookings += 1;
+      continue;
+    }
+
+    adminPersonalActiveBookings += 1;
+    if (isDelivered) {
+      adminPersonalDeliveredBookings += 1;
+    }
+
+    const selling = Math.max(0, Number(o.adminPersonalMeta?.sellingPrice ?? o.subtotal) || 0);
+    const cost = Math.max(0, Number(o.adminPersonalMeta?.sellerCost) || 0);
+    const delivery = Math.max(0, Number(o.delivery_charge) || 0);
+    const advance = Math.max(0, Number(o.advancePaid) || 0);
+    const netProfit = computeAdminPersonalOrderProfit(o);
+
+    adminPersonalTotalSellingPrice += selling;
+    adminPersonalTotalSellerCost += cost;
+    adminPersonalTotalDeliveryCharges += delivery;
+    adminPersonalTotalSales += selling + delivery;
+    adminPersonalTotalAdvance += advance;
+    adminPersonalTotalCodDue += computeOrderTotal(o);
+    adminPersonalTotalProfit += netProfit;
+    if (isDelivered) {
+      adminPersonalDeliveredProfit += netProfit;
+    }
+  }
+
+  const productsWithoutCostCount = products.filter(
+    (p) => p.cost === null || p.cost === undefined || !Number.isFinite(Number(p.cost))
+  ).length;
+
+  return {
+    sellers: {
+      totalOrders: sellerOrders.length,
+      activeOrders: sellerActiveOrders,
+      deliveredOrders: sellerDeliveredOrders,
+      cancelledOrReturnedOrders: sellerCancelledOrReturnedOrders,
+      totalSellers: sellerProfiles.length,
+      approvedSellers: sellerProfiles.filter((s) => s.status === 'approved').length,
+      totalProducts: products.length,
+      totalSales: sellerTotalSales,
+      totalSellerCost: sellerTotalCost,
+      totalDeliveryCharges: sellerTotalDeliveryCharges,
+      totalProfit: sellerTotalProfit,
+      deliveredProfit: sellerDeliveredProfit,
+      totalAdvanceReceived: sellerTotalAdvance,
+      totalCodDue: sellerTotalCodDue,
+      totalPaidOutToSellers,
+      pendingWithdrawalsAmount,
+      totalPendingWalletProfit,
+      totalAvailableWalletBalance,
+      totalPendingPayouts: pendingWithdrawalsAmount + totalPendingWalletProfit
+    },
+    adminPersonal: {
+      totalBookings: adminPersonalOrders.length,
+      activeBookings: adminPersonalActiveBookings,
+      deliveredBookings: adminPersonalDeliveredBookings,
+      cancelledOrReturnedBookings: adminPersonalCancelledOrReturnedBookings,
+      totalSales: adminPersonalTotalSales,
+      totalSellingPrice: adminPersonalTotalSellingPrice,
+      totalSellerCost: adminPersonalTotalSellerCost,
+      totalDeliveryCharges: adminPersonalTotalDeliveryCharges,
+      totalAdvanceReceived: adminPersonalTotalAdvance,
+      totalCodDue: adminPersonalTotalCodDue,
+      totalAdminProfit: adminPersonalTotalProfit,
+      deliveredAdminProfit: adminPersonalDeliveredProfit
+    },
+    resellerAdminProfit: {
+      totalAdminProfit: resellerAdminProfitTotal,
+      deliveredAdminProfit: resellerDeliveredAdminProfit,
+      totalProductCost: resellerProductCostTotal,
+      ordersWithCostCount,
+      costNotSetCount,
+      productsWithoutCostCount
+    }
+  };
+}
+
 export function getOrderAssignedSellerIds(order: Order, products: Product[]): string[] {
   if (isAdminPersonalOrder(order)) return [];
   const ids = new Set<string>();

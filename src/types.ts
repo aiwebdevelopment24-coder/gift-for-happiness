@@ -173,6 +173,7 @@ export interface CourierOption {
 export interface SiteSettings {
   siteName: string;
   tagline: string;
+  siteDescription: string;
   logoUrl: string;
   supportPhone: string;
   cloudinaryCloudName: string;
@@ -210,6 +211,7 @@ export const DEFAULT_COURIERS: CourierOption[] = [
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   siteName: 'Gift For Happiness',
   tagline: 'Miniature Bookshelves & Custom Gifts',
+  siteDescription: '',
   logoUrl: '',
   supportPhone: '',
   cloudinaryCloudName: '',

@@ -488,12 +488,59 @@ export default function App() {
     [currentUser?.id, syncProfileForm]
   );
 
-  // Sync page title with live siteSettings.siteName
+  // Sync page title, description, OG/Twitter tags & favicons with live siteSettings
   useEffect(() => {
-    document.title = siteSettings.siteName
-      ? `${siteSettings.siteName} — ${siteSettings.tagline}`
-      : 'Gift For Happiness';
-  }, [siteSettings.siteName, siteSettings.tagline]); useEffect(() => { const logo = (siteSettings.logoUrl || '').trim(); const iconHref = logo && isSafeUrl(logo) ? logo : '/favicon.svg?v=3'; const setIcon = (rel: string) => { let link = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`); if (!link) { link = document.createElement('link'); link.rel = rel; document.head.appendChild(link); } const absolute = new URL(iconHref, window.location.origin).href; if (link.href !== absolute) link.href = iconHref; }; setIcon('icon'); setIcon('apple-touch-icon'); }, [siteSettings.logoUrl]);
+    const siteName = (siteSettings.siteName || '').trim() || 'Gift For Happiness';
+    const tagline = (siteSettings.tagline || '').trim();
+    const siteDescription = (siteSettings.siteDescription || '').trim();
+    const effectiveDescription = siteDescription || tagline;
+
+    document.title = tagline ? `${siteName} — ${tagline}` : siteName;
+
+    const upsertMeta = (attr: 'name' | 'property', key: string, content: string) => {
+      let tag = document.querySelector<HTMLMetaElement>(`meta[${attr}="${key}"]`);
+      if (!tag) {
+        tag = document.createElement('meta');
+        tag.setAttribute(attr, key);
+        document.head.appendChild(tag);
+      }
+      tag.setAttribute('content', content);
+    };
+
+    const rawLogo = (siteSettings.logoUrl || '').trim();
+    const safeLogo = rawLogo && isSafeUrl(rawLogo) ? rawLogo : '';
+    const origin = window.location.origin;
+    const ogImageUrl = !safeLogo
+      ? `${origin}/favicon.svg?v=3`
+      : safeLogo.startsWith('data:image/')
+        ? `${origin}/api/site-logo`
+        : new URL(safeLogo, origin).href;
+
+    upsertMeta('name', 'description', effectiveDescription);
+    upsertMeta('property', 'og:title', siteName);
+    upsertMeta('property', 'og:description', effectiveDescription);
+    upsertMeta('property', 'og:image', ogImageUrl);
+    upsertMeta('property', 'og:url', window.location.href);
+    upsertMeta('property', 'og:type', 'website');
+    upsertMeta('name', 'twitter:card', 'summary_large_image');
+    upsertMeta('name', 'twitter:title', siteName);
+    upsertMeta('name', 'twitter:description', effectiveDescription);
+    upsertMeta('name', 'twitter:image', ogImageUrl);
+
+    const iconHref = safeLogo || '/favicon.svg?v=3';
+    const setIcon = (rel: string) => {
+      let link = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+      if (!link) {
+        link = document.createElement('link');
+        link.rel = rel;
+        document.head.appendChild(link);
+      }
+      const absolute = new URL(iconHref, origin).href;
+      if (link.href !== absolute) link.href = iconHref;
+    };
+    setIcon('icon');
+    setIcon('apple-touch-icon');
+  }, [siteSettings.siteName, siteSettings.tagline, siteSettings.siteDescription, siteSettings.logoUrl]);
 
   // Initial bootstrap: check ?admin=1, initialize Supabase, load site_settings + session
   useEffect(() => {
@@ -1897,6 +1944,7 @@ export default function App() {
         upsertSiteSetting(client, 'site_name', siteSettings.siteName.trim() || 'Gift For Happiness'),
         upsertSiteSetting(client, 'logo', siteSettings.logoUrl.trim()),
         upsertSiteSetting(client, 'tagline', siteSettings.tagline.trim()),
+        upsertSiteSetting(client, 'site_description', (siteSettings.siteDescription || '').trim()),
         upsertSiteSetting(client, 'support_phone', siteSettings.supportPhone.trim()),
         upsertSiteSetting(client, 'cloudinary_cloud_name', siteSettings.cloudinaryCloudName.trim()),
         upsertSiteSetting(client, 'cloudinary_upload_preset', siteSettings.cloudinaryUploadPreset.trim()),
@@ -5361,6 +5409,22 @@ export default function App() {
                         className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
                       />
                     </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-stone-800 mb-1">
+                      সাইটের বিবরণ (Site Description)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={siteSettings.siteDescription || ''}
+                      onChange={(e) => setSiteSettings({ ...siteSettings, siteDescription: e.target.value })}
+                      placeholder="লিংক শেয়ার করলে প্রিভিউতে যে বিবরণ দেখাবে তা লিখুন (খালি রাখলে Tagline ব্যবহৃত হবে)..."
+                      className="w-full px-4 py-2.5 bg-[#faf7f0] border border-[#dfd7c5] rounded-xl text-sm"
+                    />
+                    <p className="text-[11px] text-stone-500 mt-1">
+                      WhatsApp, Facebook বা মেসেঞ্জারে লিংক শেয়ার করলে এই নাম, বিবরণ ও লোগো সরাসরি প্রিভিউ হিসেবে দেখাবে।
+                    </p>
                   </div>
 
                   <div className="space-y-3 pt-2 border-t border-[#ece5d5]">

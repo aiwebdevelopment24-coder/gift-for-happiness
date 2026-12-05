@@ -1467,6 +1467,7 @@ export async function fetchSitePublicConfig(client: SupabaseClient): Promise<{
   const siteSettings: SiteSettings = {
     siteName: map.get('site_name') || DEFAULT_SITE_SETTINGS.siteName,
     tagline: map.get('tagline') || DEFAULT_SITE_SETTINGS.tagline,
+    siteDescription: (map.get('site_description') ?? '').trim(),
     logoUrl: isSafeUrl(rawLogo) ? rawLogo : '',
     supportPhone: map.get('support_phone') || siteContent.supportPhone || '',
     cloudinaryCloudName: (map.get('cloudinary_cloud_name') ?? '').trim(),

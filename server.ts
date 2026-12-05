@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -8,6 +9,14 @@ import steadfastBalanceHandler from './api/steadfast-balance';
 import generateCaptionHandler from './api/generate-caption';
 import trackCourierHandler from './api/track-courier';
 import autofillBookingHandler from './api/autofill-booking';
+import ogHandler from './api/og';
+import siteLogoHandler from './api/site-logo';
+import {
+  buildLiveOgMeta,
+  CRAWLER_USER_AGENT_REGEX,
+  injectOgMetaIntoHtml,
+  readAppHtmlTemplate
+} from './api/_og-shared';
 
 dotenv.config();
 
@@ -33,6 +42,14 @@ async function startServer() {
     });
   });
 
+  app.get('/api/og', (req, res) => {
+    void ogHandler(req, res);
+  });
+
+  app.get('/api/site-logo', (req, res) => {
+    void siteLogoHandler(req, res);
+  });
+
   app.post('/api/create-consignment', (req, res) => {
     void createConsignmentHandler(req, res);
   });
@@ -56,16 +73,60 @@ async function startServer() {
     void autofillBookingHandler(req, res);
   });
 
+  const serveHtmlWithLiveOg = async (req: any, res: any, next: any) => {
+    try {
+      const templatePath = isProduction
+        ? path.resolve(__dirname, 'dist', 'index.html')
+        : path.resolve(__dirname, 'index.html');
+      const rawTemplate = fs.existsSync(templatePath)
+        ? fs.readFileSync(templatePath, 'utf-8')
+        : readAppHtmlTemplate();
+      const meta = await buildLiveOgMeta(req);
+      let finalHtml = injectOgMetaIntoHtml(rawTemplate, meta);
+      if (!isProduction && vite) {
+        finalHtml = await vite.transformIndexHtml(req.originalUrl, finalHtml);
+      }
+      res.status(200);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.end(finalHtml);
+    } catch (err) {
+      next(err);
+    }
+  };
+
   if (!isProduction) {
     vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa'
     });
+
+    app.get(['/', '/index.html'], (req, res, next) => {
+      void serveHtmlWithLiveOg(req, res, next);
+    });
+
+    app.get('*', (req, res, next) => {
+      const reqPath = req.path || '';
+      const ua = String(req.headers['user-agent'] || '');
+      const isViteOrAsset =
+        reqPath.startsWith('/api/') ||
+        reqPath.startsWith('/src/') ||
+        reqPath.startsWith('/@') ||
+        reqPath.startsWith('/node_modules/') ||
+        /\.[a-zA-Z0-9]{1,8}$/.test(reqPath);
+
+      if (!isViteOrAsset && CRAWLER_USER_AGENT_REGEX.test(ua)) {
+        void serveHtmlWithLiveOg(req, res, next);
+        return;
+      }
+      next();
+    });
+
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+    app.use(express.static(path.resolve(__dirname, 'dist'), { index: false }));
+    app.get('*', (req, res, next) => {
+      void serveHtmlWithLiveOg(req, res, next);
     });
   }
 

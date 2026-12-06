@@ -3443,6 +3443,11 @@ export default function App() {
             {adminTab === 'accounting' && (
               <AdminAccountingPanel
                 summary={adminAccounting}
+                orders={orders}
+                products={products}
+                profiles={profiles}
+                wallets={wallets}
+                withdrawals={withdrawals}
                 busy={busy}
                 onRefresh={() => refreshAllData()}
                 onNavigate={(tab) => setAdminTab(tab)}

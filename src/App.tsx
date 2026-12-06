@@ -2125,6 +2125,7 @@ export default function App() {
             ? {
                 ...m,
                 deleted_for_everyone: true,
+                deleted_for: (m.deleted_for || []).filter((uid) => uid !== currentUser.id),
                 text: '',
                 image_url: null,
                 edited_at: null,

@@ -668,6 +668,11 @@ export function ChatPanel({
               conversationMessages.map((msg, idx) => {
                 const isMine = msg.sender_id === currentUser.id;
                 const isRemoved = msg.deleted_for_everyone === true;
+                const isDeletedForMeByMe =
+                  !isRemoved &&
+                  isMine &&
+                  Array.isArray(msg.deleted_for) &&
+                  msg.deleted_for.includes(currentUser.id);
                 const sender = profiles.find((p) => p.id === msg.sender_id);
                 const senderRoleBadge =
                   sender?.role === 'admin' ? 'Admin' : sender?.role === 'seller' ? 'Seller' : '';
@@ -758,6 +763,27 @@ export function ChatPanel({
                               <span className="text-[10px] not-italic text-stone-400 tabular-nums">
                                 {formatMessageTime(msg.created_at)}
                               </span>
+                            </div>
+                          </div>
+                        ) : isDeletedForMeByMe ? (
+                          <div className="rounded-2xl rounded-br-sm px-4 py-2.5 text-xs border bg-[#faf7f0] text-stone-600 border-[#dfd7c5]">
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <span className="italic">আপনি নিজের দিক থেকে মেসেজটি মুছে ফেলেছেন</span>
+                              <span className="text-[10px] text-stone-400 tabular-nums">
+                                {formatMessageTime(msg.created_at)}
+                              </span>
+                              {onDeleteMessageForEveryone && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPendingDeleteMessage(msg);
+                                    setOpenReactionPickerId(null);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition-colors cursor-pointer"
+                                >
+                                  সবার জন্য মুছুন
+                                </button>
+                              )}
                             </div>
                           </div>
                         ) : (
@@ -1321,7 +1347,10 @@ export function ChatPanel({
                     {pendingDeleteMessage.receiver_id === null ? 'Group message' : 'Direct message'}:
                   </span>
                   <span className="italic break-words">
-                    {pendingDeleteMessage.text ? (
+                    {Array.isArray(pendingDeleteMessage.deleted_for) &&
+                    pendingDeleteMessage.deleted_for.includes(currentUser.id) ? (
+                      'আপনি নিজের দিক থেকে মেসেজটি মুছে ফেলেছেন'
+                    ) : pendingDeleteMessage.text ? (
                       <>
                         &ldquo;
                         {pendingDeleteMessage.text.length > 100
@@ -1363,31 +1392,35 @@ export function ChatPanel({
                   </button>
                 )}
 
-                {onDeleteMessageForMe && (
-                  <button
-                    type="button"
-                    disabled={Boolean(deleteBusyMode)}
-                    onClick={async () => {
-                      setDeleteBusyMode('me');
-                      try {
-                        await onDeleteMessageForMe(pendingDeleteMessage);
-                        setPendingDeleteMessage(null);
-                      } finally {
-                        setDeleteBusyMode(null);
-                      }
-                    }}
-                    className="w-full text-left px-4 py-3 rounded-2xl bg-[#faf7f0] hover:bg-[#f1eadc] border border-[#dfd7c5] disabled:opacity-60 text-stone-900 transition-colors cursor-pointer"
-                  >
-                    <span className="text-sm font-bold block text-[#083b28]">
-                      {deleteBusyMode === 'me'
-                        ? 'মুছে ফেলা হচ্ছে...'
-                        : 'আমার জন্য মুছুন (Delete for me)'}
-                    </span>
-                    <span className="text-[11px] text-stone-600 block mt-0.5">
-                      শুধুমাত্র আপনার দিক থেকে মুছে যাবে; অন্য পক্ষের চ্যাটে মেসেজটি থেকে যাবে।
-                    </span>
-                  </button>
-                )}
+                {onDeleteMessageForMe &&
+                  !(
+                    Array.isArray(pendingDeleteMessage.deleted_for) &&
+                    pendingDeleteMessage.deleted_for.includes(currentUser.id)
+                  ) && (
+                    <button
+                      type="button"
+                      disabled={Boolean(deleteBusyMode)}
+                      onClick={async () => {
+                        setDeleteBusyMode('me');
+                        try {
+                          await onDeleteMessageForMe(pendingDeleteMessage);
+                          setPendingDeleteMessage(null);
+                        } finally {
+                          setDeleteBusyMode(null);
+                        }
+                      }}
+                      className="w-full text-left px-4 py-3 rounded-2xl bg-[#faf7f0] hover:bg-[#f1eadc] border border-[#dfd7c5] disabled:opacity-60 text-stone-900 transition-colors cursor-pointer"
+                    >
+                      <span className="text-sm font-bold block text-[#083b28]">
+                        {deleteBusyMode === 'me'
+                          ? 'মুছে ফেলা হচ্ছে...'
+                          : 'আমার জন্য মুছুন (Delete for me)'}
+                      </span>
+                      <span className="text-[11px] text-stone-600 block mt-0.5">
+                        শুধুমাত্র আপনার দিক থেকে মুছে যাবে; অন্য পক্ষের চ্যাটে মেসেজটি থেকে যাবে।
+                      </span>
+                    </button>
+                  )}
               </div>
 
               <button

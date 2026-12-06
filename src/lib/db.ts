@@ -1217,7 +1217,11 @@ export function filterMessagesVisibleToUser(
 ): MessageRow[] {
   if (!userId) return messages;
   return messages.filter(
-    (m) => !Array.isArray(m.deleted_for) || !m.deleted_for.includes(userId)
+    (m) =>
+      m.deleted_for_everyone === true ||
+      !Array.isArray(m.deleted_for) ||
+      !m.deleted_for.includes(userId) ||
+      m.sender_id === userId
   );
 }
 
@@ -1225,8 +1229,12 @@ export function filterCountableMessages(
   messages: MessageRow[],
   userId?: string | null
 ): MessageRow[] {
-  return filterMessagesVisibleToUser(messages, userId).filter(
-    (m) => m.deleted_for_everyone !== true
+  if (!userId) return messages;
+  return messages.filter(
+    (m) =>
+      m.deleted_for_everyone === true ||
+      !Array.isArray(m.deleted_for) ||
+      !m.deleted_for.includes(userId)
   );
 }
 
@@ -2870,16 +2878,79 @@ export async function deleteMessageForEveryoneInDb(
     throw new Error('You can only delete your own messages.');
   }
 
-  // Wipe text in messages row (best-effort) so original text is removed from DB too
-  await client.from('messages').update({ text: REMOVED_MESSAGE_MARKER }).eq('id', message.id);
+  // Primary persistence: update the message row itself in Supabase
+  let rowUpdated = false;
+  const { error: colUpdErr } = await client
+    .from('messages')
+    .update({ text: REMOVED_MESSAGE_MARKER, deleted_for_everyone: true } as any)
+    .eq('id', message.id);
 
-  const map = await loadChatMetadataMap(client);
-  const existingReadBy = map[message.id]?.read_by;
-  map[message.id] = {
-    deleted_for_everyone: true,
-    ...(existingReadBy ? { read_by: existingReadBy } : {})
-  };
-  await saveChatMetadataMap(client, map);
+  if (!colUpdErr) {
+    rowUpdated = true;
+  } else {
+    const errTxt = `${colUpdErr?.message || ''} ${colUpdErr?.details || ''} ${colUpdErr?.hint || ''}`.toLowerCase();
+    const missingCol =
+      errTxt.includes('deleted_for_everyone') ||
+      String(colUpdErr?.code || '') === '42703' ||
+      String(colUpdErr?.code || '') === 'PGRST204';
+    if (missingCol) {
+      const { error: textUpdErr } = await client
+        .from('messages')
+        .update({ text: REMOVED_MESSAGE_MARKER })
+        .eq('id', message.id);
+      if (!textUpdErr) {
+        rowUpdated = true;
+      }
+    }
+  }
+
+  // Verify the message row text actually updated when possible
+  if (rowUpdated) {
+    const { data: verifyRow } = await client
+      .from('messages')
+      .select('id, text')
+      .eq('id', message.id)
+      .maybeSingle();
+    if (verifyRow && verifyRow.text !== REMOVED_MESSAGE_MARKER) {
+      rowUpdated = false;
+    }
+  }
+
+  // Metadata persistence: mark deleted_for_everyone in chat_metadata_map
+  let metaSaved = false;
+  let metaErr: any = null;
+  try {
+    const map = await loadChatMetadataMap(client);
+    const existingReadBy = map[message.id]?.read_by;
+    map[message.id] = {
+      deleted_for_everyone: true,
+      ...(existingReadBy ? { read_by: existingReadBy } : {})
+    };
+    await saveChatMetadataMap(client, map);
+    metaSaved = true;
+  } catch (err) {
+    metaErr = err;
+  }
+
+  if (!rowUpdated && !metaSaved) {
+    throw metaErr || new Error('Failed to persist delete-for-everyone status in Supabase.');
+  }
+
+  // Clear sender's prior delete-for-me marker so all participants (including sender) see the deleted-for-everyone placeholder
+  try {
+    const { data: delRow } = await client
+      .from('site_settings')
+      .select('value')
+      .eq('key', DELETED_MESSAGES_SETTINGS_KEY)
+      .maybeSingle();
+    const delMap = parseDeletedMessagesMap(delRow?.value);
+    if (Object.prototype.hasOwnProperty.call(delMap, message.id)) {
+      delete delMap[message.id];
+      await upsertSiteSetting(client, DELETED_MESSAGES_SETTINGS_KEY, JSON.stringify(delMap));
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
 }
 
 export async function deleteMessageInDb(client: SupabaseClient, messageId: string): Promise<void> {
